@@ -1,0 +1,58 @@
+@import url('https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,500;1,400&family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Lora", Georgia, serif;
+  --font-mono: "DM Mono", ui-monospace, monospace;
+
+  --color-ledger-bg: #FAF9F7;
+  --color-ledger-fg: #1A1A1A;
+  --color-ledger-subtle: #FFFFFF;
+  --color-ledger-muted: #888888;
+  --color-ledger-border: rgba(0, 0, 0, 0.08);
+  --color-ledger-accent: #1A1A1A;
+  --color-ledger-gain: #2D7A4F;
+  --color-invest-up: #C0392B;
+  --color-invest-down: #2D7A4F;
+}
+
+@layer base {
+  body {
+    @apply bg-ledger-bg text-ledger-fg antialiased;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+@layer components {
+  .ledger-card {
+    @apply bg-white border border-ledger-border rounded-[16px] p-6 transition-all duration-300 shadow-[0_2px_12px_rgba(0,0,0,0.04)];
+  }
+
+  .ledger-card-hover {
+    @apply hover:shadow-[0_8px_32px_rgba(0,0,0,0.08)] hover:-translate-y-0.5;
+  }
+
+  .ledger-mono {
+    @apply font-mono text-[10px] tracking-tight font-medium;
+  }
+
+  .ledger-section-title {
+    @apply text-[11px] tracking-[0.15em] font-medium text-ledger-muted mb-8 flex items-center gap-4;
+  }
+
+  .ledger-section-title::after {
+    content: "";
+    @apply h-[1px] flex-1 bg-ledger-border;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar {
+    width: 4px;
+  }
+  .custom-scrollbar::-webkit-scrollbar-track {
+    @apply bg-transparent;
+  }
+  .custom-scrollbar::-webkit-scrollbar-thumb {
+    @apply bg-ledger-border rounded-full hover:bg-slate-300 transition-colors;
+  }
+}

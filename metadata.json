@@ -1,0 +1,8 @@
+{
+  "name": "HomeLedger - Family Asset Tracker",
+  "description": "A high-level monthly ledger for tracking family income allocation, asset growth, and financial trends with a minimalist Manus-inspired design.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
