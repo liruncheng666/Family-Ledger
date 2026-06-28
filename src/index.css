@@ -26,7 +26,7 @@
 
 @layer components {
   .ledger-card {
-    @apply bg-white border border-ledger-border rounded-[16px] p-6 transition-all duration-300 shadow-[0_2px_12px_rgba(0,0,0,0.04)];
+    @apply bg-white border border-ledger-border rounded-[16px] p-4 md:p-6 transition-all duration-300 shadow-[0_2px_12px_rgba(0,0,0,0.04)];
   }
 
   .ledger-card-hover {
@@ -38,7 +38,7 @@
   }
 
   .ledger-section-title {
-    @apply text-[11px] tracking-[0.15em] font-medium text-ledger-muted mb-8 flex items-center gap-4;
+    @apply text-[11px] tracking-[0.15em] font-medium text-ledger-muted mb-4 md:mb-8 flex items-center gap-4;
   }
 
   .ledger-section-title::after {

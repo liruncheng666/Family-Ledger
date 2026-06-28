@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  LineChart, Line, ResponsiveContainer, Tooltip
+  LineChart, Line, ResponsiveContainer, Tooltip, XAxis
 } from 'recharts';
 import {
   TrendingUp, History, PlusCircle, Check, X, ArrowUpRight, ChevronRight,
@@ -35,7 +35,7 @@ const StatCard = ({ title, value, subtext, trend, active, onClick, gainColor }: 
         {trend !== undefined && (
           <span className={cn(
             "text-[10px] font-mono px-2 py-0.5 rounded-lg flex items-center gap-1 shrink-0",
-            trend >= 0 ? "text-emerald-700 bg-emerald-50" : "text-rose-700 bg-rose-50"
+            trend >= 0 ? "text-[#C0392B] bg-red-50" : "text-[#2D7A4F] bg-emerald-50"
           )}>
             {trend >= 0 ? <TrendingUp size={11} /> : <TrendingDown size={11} />}
             {Math.abs(trend)}%
@@ -74,19 +74,28 @@ const Illustration = ({ type }: { type: 'mountain' | 'leaf' | 'abstract' }) => (
 const Modal = ({ isOpen, onClose, title, children }: any) => (
   <AnimatePresence>
     {isOpen && (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
+      <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-6">
+        {/* 背景遮罩 */}
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-          onClick={onClose} className="absolute inset-0 bg-slate-900/10 backdrop-blur-sm" />
-        <motion.div initial={{ opacity: 0, scale: 0.98, y: 20 }} animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.98, y: 20 }}
-          className="relative w-full max-w-2xl bg-white rounded-2xl p-8 shadow-[0_16px_48px_-8px_rgba(0,0,0,0.12)] border border-ledger-border">
-          <div className="flex justify-between items-center mb-8">
-            <h2 className="font-serif italic text-xl text-ledger-fg">{title}</h2>
-            <button onClick={onClose} className="p-2.5 bg-ledger-bg hover:bg-slate-100 transition-colors rounded-full text-ledger-muted">
+          onClick={onClose} className="absolute inset-0 bg-slate-900/20 backdrop-blur-sm" />
+        {/* 弹窗：手机底部滑入，桌面居中缩放 */}
+        <motion.div
+          initial={{ opacity: 0, y: '100%' }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: '100%' }}
+          transition={{ type: 'spring', damping: 30, stiffness: 300 }}
+          className="relative w-full md:max-w-2xl bg-white rounded-t-[24px] md:rounded-2xl p-5 md:p-8 shadow-[0_-4px_32px_rgba(0,0,0,0.08)] md:shadow-[0_16px_48px_-8px_rgba(0,0,0,0.12)] border-t md:border border-ledger-border"
+          style={{ paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom))' }}
+        >
+          {/* 手机端拖拽指示条 */}
+          <div className="md:hidden w-10 h-1 bg-ledger-border rounded-full mx-auto mb-4" />
+          <div className="flex justify-between items-center mb-5 md:mb-8">
+            <h2 className="font-serif italic text-lg md:text-xl text-ledger-fg">{title}</h2>
+            <button onClick={onClose} className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-ledger-bg hover:bg-slate-100 transition-colors rounded-full text-ledger-muted">
               <X size={18} strokeWidth={2} />
             </button>
           </div>
-          <div className="max-h-[70vh] overflow-y-auto px-1 custom-scrollbar">{children}</div>
+          <div className="max-h-[75vh] overflow-y-auto px-1 custom-scrollbar">{children}</div>
         </motion.div>
       </div>
     )}
@@ -131,7 +140,10 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
   const [showEntryModal, setShowEntryModal] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [showAccountMenu, setShowAccountMenu] = useState(false);
-  const [entryTab, setEntryTab] = useState<'income' | 'assets' | 'investment'>('income');
+  const [entryTab, setEntryTab] = useState<'income' | 'investment'>('income');
+  // 理财月度更新：每个持仓的 currentAmount 和 gainAmount
+  const [monthlyUpdates, setMonthlyUpdates] = useState<Record<string, { currentAmount: number; gainAmount: number }>>({});
+  const [monthlyUpdateMonth, setMonthlyUpdateMonth] = useState(format(new Date(), 'yyyy-MM'));
 
   const [newEntry, setNewEntry] = useState({
     month: format(new Date(), 'yyyy-MM'),
@@ -403,50 +415,58 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
     return diffDays > 180;
   }, [latestSyncDate]);
 
-  // 账户级加权预期年化（用于收益率分布图）
+  // 账户级实际涨幅（用于收益率分布图）— 以 holdings 的 accountName 为准
   const accountRates = useMemo(() => {
-    const holdingAccounts = data.assets.filter(a => a.hasHolding);
-    return holdingAccounts.map(acc => {
-      const accHoldings = activeHoldings.filter(h => h.accountName === acc.name);
+    const accountNames = [...new Set(activeHoldings.map(h => h.accountName))];
+    return accountNames.map(accountName => {
+      const accHoldings = activeHoldings.filter(h => h.accountName === accountName);
       const totalAmt = accHoldings.reduce((s, h) => s + h.currentAmount, 0);
-      const gain = accHoldings.reduce((s, h) => s + (h.currentAmount - h.costAmount), 0);
-      const cost = accHoldings.reduce((s, h) => s + h.costAmount, 0);
-      let rate: number | null = null;
-      if (totalAmt > 0) {
-        let w = 0;
-        let hasRate = false;
-        for (const h of accHoldings) {
-          const product = data.products.find(p => p.productId === h.productId);
-          if (product?.expectedRate != null) { w += (h.currentAmount / totalAmt) * product.expectedRate; hasRate = true; }
-        }
-        if (hasRate) rate = Number(w.toFixed(2));
-      }
-      return { name: acc.name, gain, cost, totalAmt, rate };
+      const gain = accHoldings.reduce((s, h) => s + ((h as any).gainAmount ?? (h.currentAmount - h.costAmount)), 0);
+      const cost = totalAmt - gain;
+      const rate = cost > 0 ? Number(((gain / cost) * 100).toFixed(2)) : null;
+      return { name: accountName, gain, cost, totalAmt, rate };
     }).filter(a => a.totalAmt > 0 || a.cost > 0);
-  }, [data.assets, activeHoldings, data.products]);
+  }, [activeHoldings]);
 
   // 同步提醒：超过90天未同步的账户
   const staleSyncAccounts = useMemo(() => {
-    return data.assets.filter(a => a.hasHolding).map(acc => {
-      const accHoldings = data.holdings.filter(h => h.accountName === acc.name && h.status === 'active');
+    const accountNames = [...new Set(data.holdings.filter(h => h.status === 'active').map(h => h.accountName))];
+    return accountNames.map(accountName => {
+      const accHoldings = data.holdings.filter(h => h.accountName === accountName && h.status === 'active');
       if (accHoldings.length === 0) return null;
       const latest = accHoldings.reduce((l, h) => h.lastSyncedAt > l ? h.lastSyncedAt : l, accHoldings[0].lastSyncedAt);
       const days = Math.floor((Date.now() - new Date(latest).getTime()) / (1000 * 60 * 60 * 24));
-      return { name: acc.name, days, lastSync: latest };
+      return { name: accountName, days, lastSync: latest };
     }).filter(Boolean).sort((a, b) => b!.days - a!.days) as { name: string; days: number; lastSync: string }[];
-  }, [data.assets, data.holdings]);
+  }, [data.holdings]);
 
   const daysSinceLastSync = staleSyncAccounts.length > 0 ? staleSyncAccounts[0].days : 0;
 
-  // 问题4：理财收益趋势图（按 syncMonth 聚合 snapshots 的 gainAmount）
+  // 理财收益趋势图（按 syncMonth 聚合 snapshots 的 gainAmount）
   const investmentChartData = useMemo(() => {
     if (data.snapshots.length === 0) return [];
+    // 按视角过滤 snapshots
+    const filteredSnaps = activeView === '联合'
+      ? data.snapshots
+      : data.snapshots.filter(snap => {
+          const asset = data.assets.find(a => a.name === snap.accountName);
+          return asset?.owner === activeView;
+        });
+    if (filteredSnaps.length === 0) return [];
+    // 同月同账户只取最新一条（以 snapshotDate 排序）
+    const latestPerAccountMonth = new Map<string, typeof filteredSnaps[0]>();
+    for (const snap of filteredSnaps) {
+      const key = `${snap.accountName}-${snap.syncMonth}`;
+      const existing = latestPerAccountMonth.get(key);
+      if (!existing || snap.snapshotDate > existing.snapshotDate) {
+        latestPerAccountMonth.set(key, snap);
+      }
+    }
     const monthMap = new Map<string, number>();
-    for (const snap of data.snapshots) {
+    for (const snap of latestPerAccountMonth.values()) {
       const month = snap.syncMonth ?? snap.snapshotDate?.slice(0, 7);
       if (!month) continue;
-      // 同月多账户累加
-      monthMap.set(month, (monthMap.get(month) ?? 0) + (snap.gainAmount ?? (snap.totalAmount - 0)));
+      monthMap.set(month, (monthMap.get(month) ?? 0) + (snap.gainAmount ?? 0));
     }
     return [...monthMap.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([month, gain]) => ({
       month: format(parseISO(month + '-01'), 'M月', { locale: zhCN }),
@@ -464,6 +484,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
 
   // ── 理财管理 Modal 状态 ──────────────────────────────────────────
   const [expandedAccount, setExpandedAccount] = useState<string | null>(null);
+  const [showUpdateHistory, setShowUpdateHistory] = useState(false);
   const [showHoldingForm, setShowHoldingForm] = useState<{ accountName: string; holding?: Holding } | null>(null);
   const [showProductForm, setShowProductForm] = useState(false);
   const [syncAmounts, setSyncAmounts] = useState<Record<string, number>>({});
@@ -596,11 +617,16 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
   // 提交月度记录
   const handleSubmitEntry = async () => {
     try {
-      const allocations = newEntry.allocations.filter(a => a.amount > 0).map(a => ({
-        accountName: a.accountName,
-        amount: Number(a.amount),
-        type: 'expense',
-      }));
+      const allocations = newEntry.allocations.filter(a => a.amount > 0).map(a => {
+        const acc = data.assets.find(asset => asset.name === a.accountName);
+        // 储蓄/基金账户 → save，其他 → expense
+        const type = (acc?.category === 'savings' || acc?.category === 'fund') ? 'save' : 'expense';
+        return {
+          accountName: a.accountName,
+          amount: Number(a.amount),
+          type,
+        };
+      });
       // 理财收益到账：追加一条 type=income, category=理财收益 的分配
       if (newEntry.investmentIncome > 0) {
         allocations.push({
@@ -672,33 +698,40 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
 
   return (
     <div className="min-h-screen bg-ledger-bg">
-      <div className="max-w-5xl mx-auto px-6 py-12 space-y-16">
+      <div className="max-w-5xl mx-auto px-4 py-6 space-y-8 md:px-6 md:py-12 md:space-y-16">
 
         {/* Header */}
-        <header className="flex items-start justify-between">
-          <div className="space-y-1">
-            <h1 className="font-serif italic text-3xl text-ledger-fg tracking-tight">{context.family.familyName}</h1>
-            <p className="text-[12px] text-ledger-muted tracking-wide">
+        <header className="flex items-center justify-between">
+          <div className="space-y-0.5">
+            <h1 className="font-serif italic text-2xl md:text-3xl text-ledger-fg tracking-tight">{context.family.familyName}</h1>
+            <p className="text-[11px] text-ledger-muted tracking-wide">
               {data.members.map(m => m.name).join(' & ')} · {format(new Date(), 'yyyy')}
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            {/* 历史记录：桌面显示文字按钮，手机隐藏 */}
             <button onClick={() => setShowHistory(true)}
-              className="flex items-center gap-2 px-4 py-2.5 text-[12px] text-ledger-muted hover:text-ledger-fg border border-ledger-border rounded-xl bg-white hover:bg-ledger-bg transition-all">
+              className="hidden md:flex items-center gap-2 px-4 py-2.5 text-[12px] text-ledger-muted hover:text-ledger-fg border border-ledger-border rounded-xl bg-white hover:bg-ledger-bg transition-all">
               <History size={14} /> 历史记录
             </button>
+            {/* 记一笔：桌面显示文字按钮，手机隐藏（手机用 FAB） */}
             <button onClick={() => setShowEntryModal(true)}
-              className="flex items-center gap-2 px-4 py-2.5 text-[12px] text-white bg-ledger-fg rounded-xl hover:bg-ledger-fg/90 transition-all">
+              className="hidden md:flex items-center gap-2 px-4 py-2.5 text-[12px] text-white bg-ledger-fg rounded-xl hover:bg-ledger-fg/90 transition-all">
               <PlusCircle size={14} /> 记一笔
             </button>
-            {/* T-27 顶栏账号入口 */}
+            {/* 手机端：历史记录图标按钮 */}
+            <button onClick={() => setShowHistory(true)}
+              className="md:hidden flex items-center justify-center w-9 h-9 text-ledger-muted hover:text-ledger-fg border border-ledger-border rounded-xl bg-white transition-all">
+              <History size={16} />
+            </button>
+            {/* 账号入口 */}
             <div className="relative">
               <button
                 onClick={() => setShowAccountMenu(s => !s)}
-                className="flex items-center gap-2 px-3 py-2 text-[12px] text-ledger-fg border border-ledger-border rounded-xl bg-white hover:bg-ledger-bg transition-all"
+                className="flex items-center gap-2 px-2.5 py-2 md:px-3 text-[12px] text-ledger-fg border border-ledger-border rounded-xl bg-white hover:bg-ledger-bg transition-all min-w-[44px] min-h-[44px]"
               >
                 <Avatar name={context.member.name} src={context.user.avatar} size={24} />
-                <span>{context.member.name}</span>
+                <span className="hidden md:inline">{context.member.name}</span>
                 {context.member.permissionLevel === 'owner' && <Crown size={12} className="text-amber-500" />}
               </button>
               {showAccountMenu && (
@@ -719,7 +752,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
         </header>
 
         {/* T-28 视角切换（动态从 HouseholdMember 读取） */}
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {(['联合', ...data.members.map(m => m.name)] as ViewKey[]).map(v => (
             <button key={v} onClick={() => setActiveView(v)}
               className={cn(
@@ -765,7 +798,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
               value={activeHoldings.length === 0 ? '—' : (isInvestmentStale ? '数据较旧' : (totalInvestmentGain >= 0 ? '+' : '') + formatCurrency(totalInvestmentGain))}
               subtext={activeHoldings.length === 0
                 ? '点击配置理财账户'
-                : `本金 ${formatCurrency(totalInvestmentCost)}${weightedExpectedRate != null ? ` · 预期年化 ${weightedExpectedRate}%` : ''}`}
+                : `本金 ${formatCurrency(totalInvestmentCost)}${totalInvestmentCost > 0 ? ` · 实际涨幅 ${((totalInvestmentGain / totalInvestmentCost) * 100).toFixed(2)}%` : ''}`}
               active={activeKpi === 'investment'}
               onClick={() => setActiveKpi('investment')}
               gainColor={activeHoldings.length > 0 && !isInvestmentStale}
@@ -1034,7 +1067,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
               initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
               transition={{ duration: 0.2 }}>
               <h2 className="ledger-section-title">02 理财账户详情</h2>
-              {activeHoldings.length === 0 && data.assets.filter(a => a.hasHolding).length === 0 ? (
+              {activeHoldings.length === 0 ? (
                 <div className="ledger-card flex flex-col items-center justify-center py-12 gap-4">
                   <BarChart2 size={32} className="text-ledger-muted" />
                   <p className="text-[13px] text-ledger-muted">暂无理财数据</p>
@@ -1062,7 +1095,11 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                                 <span className={cn("font-mono text-[12px]", acc.gain >= 0 ? "text-[#C0392B]" : "text-[#2D7A4F]")}>
                                   {acc.gain >= 0 ? '+' : ''}{formatCurrency(acc.gain)}
                                 </span>
-                                {acc.rate != null && <span className="text-[11px] text-ledger-muted">{acc.rate}%</span>}
+                                {acc.rate != null && (
+                                  <span className={cn("text-[11px] font-mono", acc.rate >= 0 ? "text-[#C0392B]" : "text-[#2D7A4F]")}>
+                                    {acc.rate >= 0 ? '+' : ''}{acc.rate}%
+                                  </span>
+                                )}
                                 <ChevronRight size={12} className={cn("text-ledger-muted transition-transform", expandedAccount === acc.name ? "rotate-90" : "")} />
                               </div>
                             </button>
@@ -1084,6 +1121,11 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                                             <p className="font-mono text-ledger-fg">{formatCurrency(h.currentAmount)}</p>
                                             <p className={cn("font-mono", (h.currentAmount - h.costAmount) >= 0 ? "text-[#C0392B]" : "text-[#2D7A4F]")}>
                                               {(h.currentAmount - h.costAmount) >= 0 ? '+' : ''}{formatCurrency(h.currentAmount - h.costAmount)}
+                                              {h.costAmount > 0 && (
+                                                <span className="text-[10px] ml-1">
+                                                  ({((( h.currentAmount - h.costAmount) / h.costAmount) * 100).toFixed(2)}%)
+                                                </span>
+                                              )}
                                             </p>
                                           </div>
                                         </div>
@@ -1108,32 +1150,48 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                             {totalInvestmentGain >= 0 ? '+' : ''}{formatCurrency(totalInvestmentGain)}
                           </span>
                         </div>
+
+                        {/* 更新记录入口 */}
+                        {data.snapshots.filter(s => s.syncMonth).length > 0 && (
+                          <div className="pt-2 border-t border-ledger-border">
+                            <button
+                              onClick={() => setShowUpdateHistory(true)}
+                              className="text-[11px] text-ledger-muted hover:text-ledger-fg transition-colors flex items-center gap-1"
+                            >
+                              <ChevronRight size={11} />
+                              查看更新记录（{[...new Set(data.snapshots.filter(s => s.syncMonth).map(s => s.syncMonth))].length} 个月）
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
 
                   {/* B. 收益率分布 + C. 同步提醒 */}
                   <div className="space-y-4">
-                    {/* B. 收益率分布条形图 */}
+                    {/* B. 实际涨幅分布条形图 */}
                     <div className="ledger-card space-y-4">
-                      <p className="text-[10px] tracking-[0.12em] text-ledger-muted font-medium">预期年化分布</p>
+                      <p className="text-[10px] tracking-[0.12em] text-ledger-muted font-medium">实际涨幅分布</p>
                       {accountRates.filter(a => a.rate != null).length === 0 ? (
-                        <p className="text-[12px] text-ledger-muted">暂无收益率数据</p>
+                        <p className="text-[12px] text-ledger-muted">暂无收益数据</p>
                       ) : (
                         <div className="space-y-3">
-                          {[...accountRates].filter(a => a.rate != null).sort((a, b) => (a.rate ?? 0) - (b.rate ?? 0)).map(acc => {
-                            const maxRate = Math.max(...accountRates.filter(a => a.rate != null).map(a => a.rate!));
-                            const pct = maxRate === 0 ? 0 : Math.round(((acc.rate ?? 0) / maxRate) * 100);
+                          {[...accountRates].filter(a => a.rate != null).sort((a, b) => (b.rate ?? 0) - (a.rate ?? 0)).map(acc => {
+                            const maxAbs = Math.max(...accountRates.filter(a => a.rate != null).map(a => Math.abs(a.rate!)));
+                            const pct = maxAbs === 0 ? 0 : Math.round((Math.abs(acc.rate ?? 0) / maxAbs) * 100);
+                            const isPositive = (acc.rate ?? 0) >= 0;
                             return (
                               <div key={acc.name} className="space-y-1">
                                 <div className="flex justify-between text-[11px]">
                                   <span className="text-ledger-fg">{acc.name}</span>
-                                  <span className="font-mono text-ledger-muted">{acc.rate}%</span>
+                                  <span className={cn("font-mono", isPositive ? "text-[#C0392B]" : "text-[#2D7A4F]")}>
+                                    {isPositive ? '+' : ''}{acc.rate}%
+                                  </span>
                                 </div>
                                 <div className="h-1.5 bg-ledger-border rounded-full overflow-hidden">
                                   <motion.div initial={{ width: 0 }} animate={{ width: `${pct}%` }}
                                     transition={{ duration: 0.6, ease: 'easeOut' }}
-                                    className="h-full bg-ledger-gain rounded-full" />
+                                    className={cn("h-full rounded-full", isPositive ? "bg-[#C0392B]" : "bg-[#2D7A4F]")} />
                                 </div>
                               </div>
                             );
@@ -1185,7 +1243,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
               {activeKpi === 'assets' && monthlyGrowth !== 0 && (
                 <span className={cn(
                   "text-[11px] font-mono px-2.5 py-1 rounded-lg flex items-center gap-1",
-                  monthlyGrowth >= 0 ? "text-emerald-700 bg-emerald-50" : "text-rose-700 bg-rose-50"
+                  monthlyGrowth >= 0 ? "text-[#C0392B] bg-red-50" : "text-[#2D7A4F] bg-emerald-50"
                 )}>
                   {monthlyGrowth >= 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
                   {Math.abs(monthlyGrowth)}% 月环比
@@ -1193,8 +1251,15 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
               )}
             </div>
             {activeChartData.length > 0 ? (
-              <ResponsiveContainer width="100%" height={160}>
+              <ResponsiveContainer width="100%" height={180}>
                 <LineChart data={activeChartData} margin={{ top: 4, right: 4, bottom: 4, left: 4 }}>
+                  <XAxis
+                    dataKey="month"
+                    tick={{ fontSize: 10, fill: '#bbb', fontFamily: 'DM Mono' }}
+                    axisLine={false}
+                    tickLine={false}
+                    interval="preserveStartEnd"
+                  />
                   <Tooltip
                     contentStyle={{ background: 'white', border: '1px solid rgba(0,0,0,0.08)', borderRadius: 8, fontSize: 12, fontFamily: 'DM Mono' }}
                     formatter={(v: number) => [formatCurrency(v), activeChartLabel]}
@@ -1228,6 +1293,8 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
         )}
 
         {/* Footer */}
+        {/* 手机端底部留白，避免被 FAB 遮挡 */}
+        <div className="h-20 md:hidden" />
         <footer className="flex justify-between items-center pt-8 border-t border-ledger-border">
           <div>
             <p className="font-serif italic text-ledger-muted text-sm">润宁家庭账本</p>
@@ -1241,34 +1308,44 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
 
       </div>
 
+      {/* FAB 悬浮「+」按钮 - 仅手机端显示 */}
+      <motion.button
+        onClick={() => setShowEntryModal(true)}
+        whileTap={{ scale: 0.92 }}
+        className="md:hidden fixed bottom-6 right-5 w-14 h-14 rounded-full bg-ledger-fg text-white shadow-[0_4px_20px_rgba(0,0,0,0.2)] flex items-center justify-center z-40"
+        style={{ bottom: 'calc(1.5rem + env(safe-area-inset-bottom))' }}
+      >
+        <PlusCircle size={24} strokeWidth={1.8} />
+      </motion.button>
+
       {/* 记一笔 Modal */}
       <Modal isOpen={showEntryModal} onClose={() => setShowEntryModal(false)} title="记一笔">
         <div className="flex gap-2 mb-6">
-          {(['income', 'assets', 'investment'] as const).map(tab => (
+          {(['income', 'investment'] as const).map(tab => (
             <button key={tab} onClick={() => setEntryTab(tab)}
               className={cn(
                 "px-4 py-2 text-[12px] rounded-xl border transition-all",
                 entryTab === tab ? "bg-ledger-fg text-white border-ledger-fg" : "bg-white text-ledger-muted border-ledger-border hover:border-ledger-fg/30"
               )}>
-              {tab === 'income' ? '月度收入分配' : tab === 'assets' ? '手动更新余额' : '理财管理'}
+              {tab === 'income' ? '月度收入分配' : '理财月度更新'}
             </button>
           ))}
         </div>
 
         {entryTab === 'income' && (
           <div className="space-y-5">
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="text-[11px] text-ledger-muted mb-1.5 block">月份</label>
                 <input type="month" value={newEntry.month}
                   onChange={e => setNewEntry(p => ({ ...p, month: e.target.value }))}
-                  className="w-full border border-ledger-border rounded-xl px-3 py-2.5 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" />
+                  className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" />
               </div>
               <div>
                 <label className="text-[11px] text-ledger-muted mb-1.5 block">归属</label>
                 <select value={newEntry.owner}
                   onChange={e => setNewEntry(p => ({ ...p, owner: e.target.value as ViewKey }))}
-                  className="w-full border border-ledger-border rounded-xl px-3 py-2.5 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20">
+                  className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20">
                   <option value="联合">联合</option>
                   {data.members.map(m => (
                     <option key={m.memberId} value={m.name}>{m.name}</option>
@@ -1276,18 +1353,18 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                 </select>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="text-[11px] text-ledger-muted mb-1.5 block">{ownerName} · 税后收入</label>
                 <input type="number" value={newEntry.incomeRun || ''}
                   onChange={e => setNewEntry(p => ({ ...p, incomeRun: Number(e.target.value) }))}
-                  className="w-full border border-ledger-border rounded-xl px-3 py-2.5 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
+                  className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
               </div>
               <div>
                 <label className="text-[11px] text-ledger-muted mb-1.5 block">{spouseName} · 税后收入</label>
                 <input type="number" value={newEntry.incomeNing || ''}
                   onChange={e => setNewEntry(p => ({ ...p, incomeNing: Number(e.target.value) }))}
-                  className="w-full border border-ledger-border rounded-xl px-3 py-2.5 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
+                  className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
               </div>
             </div>
             <div>
@@ -1306,7 +1383,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                           ...p,
                           allocations: p.allocations.map((a, j) => j === i ? { ...a, amount: Number(e.target.value) } : a)
                         }))}
-                        className="w-28 border border-ledger-border rounded-xl px-3 py-2 text-[13px] text-right bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
+                        className="w-24 sm:w-28 border border-ledger-border rounded-xl px-3 py-2.5 text-[13px] text-right bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
                     </div>
                   );
                 })}
@@ -1339,310 +1416,124 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
           </div>
         )}
 
-        {entryTab === 'assets' && (
-          <div className="space-y-4">
-            {assetUpdates.map((upd, i) => {
-              const acc = data.assets.find(a => a.name === upd.name);
-              return (
-                <div key={upd.name} className="flex items-center gap-3">
-                  <div className="flex-1">
-                    <p className="text-[12px] text-ledger-fg">{upd.name}</p>
-                    {acc && <p className="text-[10px] text-ledger-muted">{acc.owner} · {categoryLabel(acc.category)}</p>}
-                  </div>
-                  <input type="number" value={upd.balance ?? ''}
-                    onChange={e => setAssetUpdates(prev => prev.map((a, j) => j === i ? { ...a, balance: e.target.value === '' ? null : Number(e.target.value) } : a))}
-                    className="w-32 border border-ledger-border rounded-xl px-3 py-2 text-[13px] text-right bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="—" />
-                </div>
-              );
-            })}
-            <button onClick={() => handleUpdateAssets(assetUpdates)}
-              className="w-full py-3 bg-ledger-fg text-white rounded-xl text-[13px] font-medium hover:bg-ledger-fg/90 transition-all flex items-center justify-center gap-2 mt-2">
-              <Check size={15} /> 更新余额
-            </button>
-          </div>
-        )}
-
-        {/* Tab 3: 理财管理 */}
+        {/* Tab 2: 理财月度更新 */}
         {entryTab === 'investment' && (
-          <div className="space-y-6">
-
-            {/* 区块 A: 账户持仓管理 */}
-            <div className="space-y-3">
-              <p className="text-[11px] tracking-[0.1em] text-ledger-muted font-medium">账户持仓管理</p>
-
-              {/* 未开启的 savings/fund 账户 */}
-              {data.assets.filter(a => !a.hasHolding && (a.category === 'savings' || a.category === 'fund')).map(acc => (
-                <div key={acc.name} className="flex items-center justify-between py-2 px-3 border border-ledger-border rounded-xl">
-                  <div>
-                    <p className="text-[12px] text-ledger-fg">{acc.name}</p>
-                    <p className="text-[10px] text-ledger-muted">{acc.owner} · {categoryLabel(acc.category)}</p>
-                  </div>
-                  <button onClick={() => handleToggleHolding(acc.name, true)}
-                    className="text-[11px] px-3 py-1.5 border border-ledger-border rounded-lg text-ledger-muted hover:text-ledger-fg hover:border-ledger-fg/30 transition-all">
-                    开启理财
-                  </button>
+          <div className="space-y-5">
+            {/* 无持仓时引导 */}
+            {activeHoldings.length === 0 ? (
+              <div className="text-center py-8 space-y-2">
+                <p className="text-[13px] text-ledger-muted">暂无理财持仓</p>
+                <p className="text-[11px] text-ledger-muted">请先在「账户中心 → 数据管理」中配置理财账户和持仓</p>
+              </div>
+            ) : (
+              <>
+                {/* 月份选择 */}
+                <div>
+                  <label className="text-[11px] text-ledger-muted mb-1.5 block">数据月份</label>
+                  <input type="month" value={monthlyUpdateMonth}
+                    onChange={e => setMonthlyUpdateMonth(e.target.value)}
+                    className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" />
                 </div>
-              ))}
 
-              {/* 已开启的账户 + 持仓列表 */}
-              {data.assets.filter(a => a.hasHolding).map(acc => (
-                <div key={acc.name} className="border border-ledger-border rounded-xl overflow-hidden">
-                  <div className="flex items-center justify-between px-3 py-2.5 bg-ledger-bg/50">
-                    <div>
-                      <p className="text-[12px] font-medium text-ledger-fg">{acc.name}</p>
-                      <p className="text-[10px] text-ledger-muted">{acc.owner} · {categoryLabel(acc.category)}</p>
-                    </div>
-                    <div className="flex gap-2">
-                      <button onClick={() => { setShowHoldingForm({ accountName: acc.name }); setHoldingForm({ productId: '', currentAmount: 0, costAmount: 0, note: '' }); }}
-                        className="text-[11px] px-3 py-1.5 bg-ledger-fg text-white rounded-lg hover:bg-ledger-fg/90 transition-all">
-                        + 添加持仓
-                      </button>
-                      <button onClick={() => handleToggleHolding(acc.name, false)}
-                        className="text-[11px] px-2 py-1.5 border border-ledger-border rounded-lg text-ledger-muted hover:text-rose-600 transition-all">
-                        关闭
-                      </button>
-                    </div>
-                  </div>
-                  {activeHoldings.filter(h => h.accountName === acc.name).map(h => {
-                    const prod = data.products.find(p => p.productId === h.productId);
-                    return (
-                      <div key={h.holdingId} className="flex items-center justify-between px-3 py-2 border-t border-ledger-border">
-                        <div>
-                          <p className="text-[12px] text-ledger-fg">{prod?.name ?? '未知产品'}</p>
-                          <p className="text-[10px] text-ledger-muted">{prod?.type} · 本金 {formatCurrency(h.costAmount)} · {h.lastSyncedAt}</p>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <span className="font-mono text-[12px] text-ledger-fg">{formatCurrency(h.currentAmount)}</span>
-                          <button onClick={() => {
-                            const prod = data.products.find(p => p.productId === h.productId);
-                            setShowHoldingForm({ accountName: acc.name, holding: h });
-                            setHoldingForm({
-                              productId: h.productId,
-                              currentAmount: h.currentAmount,
-                              costAmount: h.costAmount,
-                              note: h.note ?? '',
-                              owner: h.owner ?? '',
-                              syncMonth: h.syncMonth ?? format(new Date(), 'yyyy-MM'),
-                              productName: prod?.name ?? '',
-                              productType: prod?.type ?? '活期',
-                              productExpectedRate: prod?.expectedRate ?? '',
-                              productLiquidity: prod?.liquidity ?? '随时可取',
-                            });
-                          }}
-                            className="text-[10px] text-ledger-muted hover:text-ledger-fg transition-colors">编辑</button>
-                          <button onClick={() => handleClearHolding(h.holdingId)}
-                            className="text-[10px] text-ledger-muted hover:text-rose-600 transition-colors">清仓</button>
+                {/* 按账户分组展示持仓（以 holdings 的 accountName 为准） */}
+                {[...new Set(activeHoldings.map(h => h.accountName))].map(accountName => {
+                  const acc = data.assets.find(a => a.name === accountName);
+                  const accHoldings = activeHoldings.filter(h => h.accountName === accountName);
+                  if (accHoldings.length === 0) return null;
+                  const accTotal = accHoldings.reduce((s, h) => s + (monthlyUpdates[h.holdingId]?.currentAmount ?? h.currentAmount), 0);
+                  const accGain = accHoldings.reduce((s, h) => s + (monthlyUpdates[h.holdingId]?.gainAmount ?? (h.gainAmount ?? (h.currentAmount - h.costAmount))), 0);
+                  return (
+                    <div key={accountName} className="space-y-2">
+                      <div className="flex justify-between items-baseline">
+                        <p className="text-[11px] tracking-[0.1em] text-ledger-muted font-medium">{accountName}</p>
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <span className="text-ledger-muted">合计</span>
+                          <span className="font-mono text-ledger-fg">{formatCurrency(accTotal)}</span>
+                          <span className={cn("font-mono", accGain >= 0 ? "text-[#C0392B]" : "text-[#2D7A4F]")}>
+                            {accGain >= 0 ? '+' : ''}{formatCurrency(accGain)}
+                          </span>
                         </div>
                       </div>
-                    );
-                  })}
-                  {activeHoldings.filter(h => h.accountName === acc.name).length === 0 && (
-                    <p className="text-[11px] text-ledger-muted px-3 py-2 border-t border-ledger-border">暂无持仓，点击「添加持仓」开始配置</p>
-                  )}
-                </div>
-              ))}
-            </div>
-
-            {/* 持仓表单（内联） */}
-            {showHoldingForm && (
-              <div className="border border-ledger-fg/20 rounded-xl p-4 space-y-4 bg-ledger-bg/30">
-                <p className="text-[11px] font-medium text-ledger-fg">{showHoldingForm.holding ? '编辑持仓' : '新增持仓'} · {showHoldingForm.accountName}</p>
-
-                {/* 选择产品 */}
-                <div>
-                  <label className="text-[11px] text-ledger-muted mb-1.5 block">选择产品</label>
-                  <div className="flex gap-2">
-                    <select value={holdingForm.productId} onChange={e => {
-                      const prod = data.products.find(p => p.productId === e.target.value);
-                      setHoldingForm(p => ({
-                        ...p,
-                        productId: e.target.value,
-                        productName: prod?.name ?? '',
-                        productType: prod?.type ?? '活期',
-                        productExpectedRate: prod?.expectedRate ?? '',
-                        productLiquidity: prod?.liquidity ?? '随时可取',
-                      }));
-                    }}
-                      className="flex-1 border border-ledger-border rounded-xl px-3 py-2 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20">
-                      <option value="">-- 选择产品 --</option>
-                      {data.products.map(p => <option key={p.productId} value={p.productId}>{p.name} ({p.type})</option>)}
-                    </select>
-                    <button onClick={() => setShowProductForm(true)}
-                      className="px-3 py-2 text-[11px] border border-ledger-border rounded-xl text-ledger-muted hover:text-ledger-fg transition-all">
-                      + 新建
-                    </button>
-                  </div>
-                </div>
-
-                {/* 产品属性编辑（问题1：选中产品后可直接编辑） */}
-                {holdingForm.productId && (
-                  <div className="space-y-3 border border-ledger-border rounded-xl p-3 bg-white">
-                    <p className="text-[10px] text-ledger-muted font-medium tracking-wide">产品属性</p>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="text-[11px] text-ledger-muted mb-1 block">产品名称</label>
-                        <input type="text" value={holdingForm.productName}
-                          onChange={e => setHoldingForm(p => ({ ...p, productName: e.target.value }))}
-                          className="w-full border border-ledger-border rounded-lg px-2 py-1.5 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" />
-                      </div>
-                      <div>
-                        <label className="text-[11px] text-ledger-muted mb-1 block">预期年化 %</label>
-                        <input type="number" step="0.1" value={holdingForm.productExpectedRate}
-                          onChange={e => setHoldingForm(p => ({ ...p, productExpectedRate: e.target.value }))}
-                          className="w-full border border-ledger-border rounded-lg px-2 py-1.5 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="如：3.8" />
-                      </div>
-                      <div>
-                        <label className="text-[11px] text-ledger-muted mb-1 block">产品类型</label>
-                        <select value={holdingForm.productType} onChange={e => setHoldingForm(p => ({ ...p, productType: e.target.value as Product['type'] }))}
-                          className="w-full border border-ledger-border rounded-lg px-2 py-1.5 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20">
-                          {(['活期', '定期', '指数基金', '其他'] as const).map(t => <option key={t} value={t}>{t}</option>)}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="text-[11px] text-ledger-muted mb-1 block">流动性</label>
-                        <select value={holdingForm.productLiquidity} onChange={e => setHoldingForm(p => ({ ...p, productLiquidity: e.target.value as Product['liquidity'] }))}
-                          className="w-full border border-ledger-border rounded-lg px-2 py-1.5 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20">
-                          {(['随时可取', '1个月内', '1年以上'] as const).map(l => <option key={l} value={l}>{l}</option>)}
-                        </select>
-                      </div>
+                      {accHoldings.map(h => {
+                        const prod = data.products.find(p => p.productId === h.productId);
+                        const cur = monthlyUpdates[h.holdingId]?.currentAmount ?? h.currentAmount;
+                        const gain = monthlyUpdates[h.holdingId]?.gainAmount ?? (h.gainAmount ?? (h.currentAmount - h.costAmount));
+                        const cost = cur - gain;
+                        const rate = cost !== 0 ? ((gain / cost) * 100).toFixed(2) : '—';
+                        return (
+                          <div key={h.holdingId} className="border border-ledger-border rounded-xl p-3 space-y-3 bg-white">
+                            <div className="flex justify-between items-start">
+                              <div>
+                                <p className="text-[12px] font-medium text-ledger-fg">{prod?.name ?? '未知产品'}</p>
+                                <p className="text-[10px] text-ledger-muted">{prod?.type} · 上次 {formatCurrency(h.currentAmount)}</p>
+                              </div>
+                              {gain !== 0 && (
+                                <span className={cn("text-[11px] font-mono", Number(rate) >= 0 ? "text-[#C0392B]" : "text-[#2D7A4F]")}>
+                                  {Number(rate) >= 0 ? '+' : ''}{rate}%
+                                </span>
+                              )}
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <div>
+                                <label className="text-[11px] text-ledger-muted mb-1 block">当前市值</label>
+                                <input type="number"
+                                  value={monthlyUpdates[h.holdingId]?.currentAmount ?? h.currentAmount}
+                                  onChange={e => setMonthlyUpdates(prev => ({
+                                    ...prev,
+                                    [h.holdingId]: { currentAmount: Number(e.target.value), gainAmount: prev[h.holdingId]?.gainAmount ?? (h.gainAmount ?? (h.currentAmount - h.costAmount)) }
+                                  }))}
+                                  className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[12px] bg-ledger-bg focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" />
+                              </div>
+                              <div>
+                                <label className="text-[11px] text-ledger-muted mb-1 block">持仓收益（可为负）</label>
+                                <input type="number"
+                                  value={monthlyUpdates[h.holdingId]?.gainAmount ?? (h.gainAmount ?? (h.currentAmount - h.costAmount))}
+                                  onChange={e => setMonthlyUpdates(prev => ({
+                                    ...prev,
+                                    [h.holdingId]: { currentAmount: prev[h.holdingId]?.currentAmount ?? h.currentAmount, gainAmount: Number(e.target.value) }
+                                  }))}
+                                  className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[12px] bg-ledger-bg focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" />
+                              </div>
+                            </div>
+                            {/* 自动计算参考本金和浮盈率 */}
+                            <div className="flex justify-between text-[11px] text-ledger-muted">
+                              <span>参考本金 {formatCurrency(cost)}</span>
+                              <span className={cn("font-mono", gain >= 0 ? "text-[#C0392B]" : "text-[#2D7A4F]")}>
+                                {gain >= 0 ? '+' : ''}{formatCurrency(gain)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                  </div>
-                )}
+                  );
+                })}
 
-                {/* 持仓金额 */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[11px] text-ledger-muted mb-1.5 block">当前市值</label>
-                    <input type="number" value={holdingForm.currentAmount || ''} onChange={e => setHoldingForm(p => ({ ...p, currentAmount: Number(e.target.value) }))}
-                      className="w-full border border-ledger-border rounded-xl px-3 py-2 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-ledger-muted mb-1.5 block">累计投入本金</label>
-                    <input type="number" value={holdingForm.costAmount || ''} onChange={e => setHoldingForm(p => ({ ...p, costAmount: Number(e.target.value) }))}
-                      className="w-full border border-ledger-border rounded-xl px-3 py-2 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
-                  </div>
-                </div>
-
-                {/* 理财负责人 + 同步月份（问题5/6） */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[11px] text-ledger-muted mb-1.5 block">理财负责人</label>
-                    <select value={holdingForm.owner} onChange={e => setHoldingForm(p => ({ ...p, owner: e.target.value as ViewKey | '' }))}
-                      className="w-full border border-ledger-border rounded-xl px-3 py-2 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20">
-                      <option value="">默认（跟随账户）</option>
-                      <option value="联合">联合</option>
-                      {data.members.map(m => (
-                        <option key={m.memberId} value={m.name}>{m.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-ledger-muted mb-1.5 block">数据月份</label>
-                    <input type="month" value={holdingForm.syncMonth}
-                      onChange={e => setHoldingForm(p => ({ ...p, syncMonth: e.target.value }))}
-                      className="w-full border border-ledger-border rounded-xl px-3 py-2 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-[11px] text-ledger-muted mb-1.5 block">备注（选填）</label>
-                  <input type="text" value={holdingForm.note} onChange={e => setHoldingForm(p => ({ ...p, note: e.target.value }))}
-                    className="w-full border border-ledger-border rounded-xl px-3 py-2 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="可选备注" />
-                </div>
-                <div className="flex gap-2">
-                  <button onClick={handleSaveHolding} disabled={!holdingForm.productId || holdingForm.currentAmount <= 0}
-                    className="flex-1 py-2.5 bg-ledger-fg text-white rounded-xl text-[12px] font-medium hover:bg-ledger-fg/90 transition-all disabled:opacity-40 flex items-center justify-center gap-2">
-                    <Check size={13} /> 保存持仓
-                  </button>
-                  <button onClick={() => setShowHoldingForm(null)}
-                    className="px-4 py-2.5 border border-ledger-border rounded-xl text-[12px] text-ledger-muted hover:text-ledger-fg transition-all">
-                    取消
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* 新建产品表单（内联） */}
-            {showProductForm && (
-              <div className="border border-ledger-fg/20 rounded-xl p-4 space-y-4 bg-ledger-bg/30">
-                <p className="text-[11px] font-medium text-ledger-fg">新建理财产品</p>
-                <div>
-                  <label className="text-[11px] text-ledger-muted mb-1.5 block">产品名称</label>
-                  <input type="text" value={productForm.name} onChange={e => setProductForm(p => ({ ...p, name: e.target.value }))}
-                    className="w-full border border-ledger-border rounded-xl px-3 py-2 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="如：余额宝、沪深300指数" />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[11px] text-ledger-muted mb-1.5 block">产品类型</label>
-                    <select value={productForm.type} onChange={e => setProductForm(p => ({ ...p, type: e.target.value as Product['type'] }))}
-                      className="w-full border border-ledger-border rounded-xl px-3 py-2 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20">
-                      {(['活期', '定期', '指数基金', '其他'] as const).map(t => <option key={t} value={t}>{t}</option>)}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-ledger-muted mb-1.5 block">流动性</label>
-                    <select value={productForm.liquidity} onChange={e => setProductForm(p => ({ ...p, liquidity: e.target.value as Product['liquidity'] }))}
-                      className="w-full border border-ledger-border rounded-xl px-3 py-2 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20">
-                      {(['随时可取', '1个月内', '1年以上'] as const).map(l => <option key={l} value={l}>{l}</option>)}
-                    </select>
-                  </div>
-                </div>
-                <div>
-                  <label className="text-[11px] text-ledger-muted mb-1.5 block">预期年化收益率 % （选填）</label>
-                  <input type="number" step="0.1" value={productForm.expectedRate} onChange={e => setProductForm(p => ({ ...p, expectedRate: e.target.value }))}
-                    className="w-full border border-ledger-border rounded-xl px-3 py-2 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="如：3.8" />
-                </div>
-                <div className="flex gap-2">
-                  <button onClick={handleSaveProduct} disabled={!productForm.name}
-                    className="flex-1 py-2.5 bg-ledger-fg text-white rounded-xl text-[12px] font-medium hover:bg-ledger-fg/90 transition-all disabled:opacity-40 flex items-center justify-center gap-2">
-                    <Check size={13} /> 保存产品
-                  </button>
-                  <button onClick={() => setShowProductForm(false)}
-                    className="px-4 py-2.5 border border-ledger-border rounded-xl text-[12px] text-ledger-muted hover:text-ledger-fg transition-all">
-                    取消
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* 区块 B: 快速同步 */}
-            {activeHoldings.length > 0 && (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <p className="text-[11px] tracking-[0.1em] text-ledger-muted font-medium">快速同步</p>
-                  <div className="flex items-center gap-2">
-                    <label className="text-[11px] text-ledger-muted">同步月份</label>
-                    <input type="month" value={syncMonth} onChange={e => setSyncMonth(e.target.value)}
-                      className="border border-ledger-border rounded-lg px-2 py-1 text-[11px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" />
-                  </div>
-                </div>
-                <div className="border border-ledger-border rounded-xl overflow-hidden">
-                  <div className="grid grid-cols-4 px-3 py-2 bg-ledger-bg/50 text-[10px] text-ledger-muted font-medium">
-                    <span>账户</span><span>产品</span><span className="text-right">上次金额</span><span className="text-right">新金额</span>
-                  </div>
-                  {activeHoldings.map(h => {
-                    const prod = data.products.find(p => p.productId === h.productId);
-                    return (
-                      <div key={h.holdingId} className="grid grid-cols-4 items-center px-3 py-2 border-t border-ledger-border">
-                        <span className="text-[11px] text-ledger-muted truncate">{h.accountName}</span>
-                        <span className="text-[11px] text-ledger-fg truncate">{prod?.name ?? '—'}</span>
-                        <span className="font-mono text-[11px] text-ledger-muted text-right">{formatCurrency(h.currentAmount)}</span>
-                        <input type="number" value={syncAmounts[h.holdingId] ?? h.currentAmount}
-                          onChange={e => setSyncAmounts(prev => ({ ...prev, [h.holdingId]: Number(e.target.value) }))}
-                          className="w-full border border-ledger-border rounded-lg px-2 py-1 text-[11px] text-right bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" />
-                      </div>
-                    );
-                  })}
-                </div>
-                <button onClick={handleQuickSync}
+                <button
+                  onClick={async () => {
+                    const updates = activeHoldings.map(h => ({
+                      holdingId: h.holdingId,
+                      currentAmount: monthlyUpdates[h.holdingId]?.currentAmount ?? h.currentAmount,
+                      gainAmount: monthlyUpdates[h.holdingId]?.gainAmount ?? (h.gainAmount ?? (h.currentAmount - h.costAmount)),
+                      syncMonth: monthlyUpdateMonth,
+                    }));
+                    await authFetch('/api/ledger/sync', {
+                      method: 'POST', headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ updates }),
+                    });
+                    await fetchData();
+                    setShowEntryModal(false);
+                    setMonthlyUpdates({});
+                  }}
                   className="w-full py-3 bg-ledger-fg text-white rounded-xl text-[13px] font-medium hover:bg-ledger-fg/90 transition-all flex items-center justify-center gap-2">
-                  <Check size={15} /> 一键同步（{syncMonth}）
+                  <Check size={15} /> 保存本月快照（{monthlyUpdateMonth}）
                 </button>
-              </div>
+              </>
             )}
           </div>
         )}
       </Modal>
+
 
       {/* 历史记录 Modal */}
       <Modal isOpen={showHistory} onClose={() => setShowHistory(false)} title="历史记录">
@@ -1682,6 +1573,91 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                 </div>
               );
             })}
+          </div>
+        )}
+      </Modal>
+
+      {/* 理财更新记录 Modal */}
+      <Modal isOpen={showUpdateHistory} onClose={() => setShowUpdateHistory(false)} title="理财更新记录">
+        {data.snapshots.filter(s => s.syncMonth).length === 0 ? (
+          <p className="text-[13px] text-ledger-muted text-center py-8">暂无更新记录</p>
+        ) : (
+          <div className="space-y-4">
+            {[...new Set(data.snapshots.filter(s => s.syncMonth).map(s => s.syncMonth))]
+              .sort((a, b) => b.localeCompare(a))
+              .map(month => {
+                const monthSnaps = data.snapshots.filter(s => s.syncMonth === month);
+                const monthTotal = monthSnaps.reduce((s, snap) => s + snap.totalAmount, 0);
+                const monthGain = monthSnaps.reduce((s, snap) => s + snap.gainAmount, 0);
+                const updateDate = monthSnaps[0]?.snapshotDate ?? '';
+                return (
+                  <div key={month} className="border border-ledger-border rounded-xl p-4 space-y-3">
+                    <div className="flex justify-between items-baseline">
+                      <span className="font-serif italic text-[15px] text-ledger-fg">
+                        {format(parseISO(month + '-01'), 'yyyy年M月', { locale: zhCN })}
+                      </span>
+                      <span className="text-[11px] text-ledger-muted">{updateDate} 更新</span>
+                    </div>
+                    {monthSnaps.map(snap => {
+                      const snapRate = (snap.totalAmount - snap.gainAmount) !== 0
+                        ? ((snap.gainAmount / (snap.totalAmount - snap.gainAmount)) * 100).toFixed(2)
+                        : null;
+                      const snapHoldings = data.holdings.filter(h =>
+                        h.accountName === snap.accountName && h.syncMonth === month && h.status === 'active'
+                      );
+                      return (
+                        <div key={snap.snapshotId} className="space-y-2">
+                          <div className="flex justify-between items-center text-[12px]">
+                            <span className="text-ledger-fg font-medium">{snap.accountName}</span>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-ledger-muted">{formatCurrency(snap.totalAmount)}</span>
+                              <span className={cn("font-mono", snap.gainAmount >= 0 ? "text-[#C0392B]" : "text-[#2D7A4F]")}>
+                                {snap.gainAmount >= 0 ? '+' : ''}{formatCurrency(snap.gainAmount)}
+                              </span>
+                              {snapRate && (
+                                <span className={cn("text-[11px] font-mono", Number(snapRate) >= 0 ? "text-[#C0392B]" : "text-[#2D7A4F]")}>
+                                  {Number(snapRate) >= 0 ? '+' : ''}{snapRate}%
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          {snapHoldings.length > 0 && (
+                            <div className="space-y-1 pt-1 border-t border-ledger-border">
+                              {snapHoldings.map(h => {
+                                const prod = data.products.find(p => p.productId === h.productId);
+                                const hGain = (h as any).gainAmount ?? (h.currentAmount - h.costAmount);
+                                const hCost = h.currentAmount - hGain;
+                                const hRate = hCost !== 0 ? ((hGain / hCost) * 100).toFixed(2) : null;
+                                return (
+                                  <div key={h.holdingId} className="flex justify-between items-center text-[11px] pl-3">
+                                    <span className="text-ledger-muted truncate max-w-[140px]">{prod?.name ?? '未知产品'}</span>
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-mono text-ledger-muted">{formatCurrency(h.currentAmount)}</span>
+                                      <span className={cn("font-mono", hGain >= 0 ? "text-[#C0392B]" : "text-[#2D7A4F]")}>
+                                        {hGain >= 0 ? '+' : ''}{formatCurrency(hGain)}
+                                      </span>
+                                      {hRate && <span className={cn("font-mono text-[10px]", Number(hRate) >= 0 ? "text-[#C0392B]" : "text-[#2D7A4F]")}>{Number(hRate) >= 0 ? '+' : ''}{hRate}%</span>}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                    <div className="flex justify-between items-center pt-2 border-t-2 border-ledger-fg/10 text-[12px]">
+                      <span className="text-ledger-muted">当月合计</span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-ledger-muted">{formatCurrency(monthTotal)}</span>
+                        <span className={cn("font-mono font-medium", monthGain >= 0 ? "text-[#C0392B]" : "text-[#2D7A4F]")}>
+                          {monthGain >= 0 ? '+' : ''}{formatCurrency(monthGain)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
           </div>
         )}
       </Modal>

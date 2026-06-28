@@ -61,6 +61,7 @@ export interface Holding {
   productId: string;
   currentAmount: number;
   costAmount: number;
+  gainAmount?: number;      // 持仓收益，直接从App抄入（正负均可）；未填时降级用 currentAmount - costAmount
   lastSyncedAt: string;
   syncMonth: string;
   owner: '联合' | '润' | '宁' | string;

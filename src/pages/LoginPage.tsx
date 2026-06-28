@@ -32,7 +32,7 @@ export default function LoginPage({ onLoggedIn }: Props) {
         initial={{ opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.4 }}
-        className="ledger-card w-full max-w-md p-10"
+        className="ledger-card w-full max-w-md p-6 md:p-10"
       >
         <div className="mb-8 text-center">
           <div className="font-serif italic text-2xl text-ledger-fg mb-2">家庭账本</div>

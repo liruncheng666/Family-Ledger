@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Crown, User as UserIcon, Users, Settings, Mail, Trash2, Edit2, Check, X, LogOut, Camera, Upload } from 'lucide-react';
-import { motion } from 'motion/react';
+import { ArrowLeft, Crown, User as UserIcon, Users, Settings, Mail, Trash2, Edit2, Check, X, LogOut, Camera, Database, ToggleLeft, ToggleRight, PlusCircle } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
 import { format } from 'date-fns';
-import type { AuthContext, Family, HouseholdMember, LifecycleStage } from '../types';
+import type { AuthContext, Family, HouseholdMember, LifecycleStage, Account, Holding, Product } from '../types';
 import { authFetch, changePassword, fetchAuthMe, logout, updateAvatar } from '../lib/auth';
 import { Avatar } from '../lib/avatar';
 import { cn } from '../lib/utils';
 
-type TabKey = 'profile' | 'family' | 'members';
+type TabKey = 'profile' | 'family' | 'members' | 'data';
 
 const LIFECYCLE_OPTIONS: LifecycleStage[] = ['生存焦虑期', '资产积累期', '财富增长期', '财富传承期'];
 
@@ -41,12 +41,16 @@ export default function AccountCenter({ context, onBack, onContextChange, onLogg
             <NavItem icon={<UserIcon size={16} />} label="我的账号" active={tab === 'profile'} onClick={() => setTab('profile')} />
             <NavItem icon={<Settings size={16} />} label="家庭信息" active={tab === 'family'} onClick={() => setTab('family')} />
             <NavItem icon={<Users size={16} />} label="家庭成员" active={tab === 'members'} onClick={() => setTab('members')} />
+            {context.member.permissionLevel === 'owner' && (
+              <NavItem icon={<Database size={16} />} label="数据管理" active={tab === 'data'} onClick={() => setTab('data')} />
+            )}
           </nav>
 
           <div>
             {tab === 'profile' && <ProfileTab context={context} onContextChange={onContextChange} onLoggedOut={onLoggedOut} />}
             {tab === 'family' && <FamilyTab context={context} onContextChange={onContextChange} />}
             {tab === 'members' && <MembersTab context={context} onContextChange={onContextChange} />}
+            {tab === 'data' && context.member.permissionLevel === 'owner' && <DataTab context={context} />}
           </div>
         </div>
       </div>
@@ -186,7 +190,7 @@ function ProfileTab({ context, onContextChange, onLoggedOut }: { context: AuthCo
           )}
         </div>
 
-        <div className="grid grid-cols-2 gap-x-8 gap-y-5 text-sm">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-5 text-sm">
           <Field label="用户名" value={user.username} />
           <Field label="账本中称呼" value={member.name} />
           <Field label="角色" value={member.role} />
@@ -538,7 +542,7 @@ function MembersTab({ context, onContextChange }: { context: AuthContext; onCont
               <div key={m.memberId} className="flex items-center gap-4 p-4 bg-ledger-bg rounded-xl border border-ledger-border">
                 <Avatar name={m.name} src={m.avatar} size={40} />
                 {isEditing ? (
-                  <div className="flex-1 grid grid-cols-3 gap-3">
+                  <div className="flex-1 grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <input
                       type="text"
                       value={editForm.name}
@@ -664,11 +668,311 @@ function IconBtn({ icon, onClick, title, danger }: { icon: React.ReactNode; onCl
       onClick={onClick}
       title={title}
       className={cn(
-        'p-2 rounded-lg transition-colors',
+        'min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg transition-colors',
         danger ? 'text-rose-600 hover:bg-rose-50' : 'text-ledger-muted hover:bg-white hover:text-ledger-fg'
       )}
     >
       {icon}
     </button>
+  );
+}
+
+// ── 数据管理 Tab（仅家主可见）──────────────────────────────────────
+
+type DataSubTab = 'balance' | 'investment';
+
+function DataTab({ context }: { context: AuthContext }) {
+  const [subTab, setSubTab] = useState<DataSubTab>('balance');
+  const [assets, setAssets] = useState<Account[]>([]);
+  const [balanceUpdates, setBalanceUpdates] = useState<{ name: string; balance: number | null }[]>([]);
+  const [balanceMsg, setBalanceMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [holdings, setHoldings] = useState<Holding[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // 理财配置状态
+  const [expandedHoldingForm, setExpandedHoldingForm] = useState<{ accountName: string; holding?: Holding } | null>(null);
+  const [holdingForm, setHoldingForm] = useState({ productId: '', currentAmount: 0, costAmount: 0, gainAmount: 0, note: '', syncMonth: format(new Date(), 'yyyy-MM'), productName: '', productType: '活期' as Product['type'], productExpectedRate: '' as string | number, productLiquidity: '随时可取' as Product['liquidity'] });
+  const [showNewProduct, setShowNewProduct] = useState(false);
+  const [productForm, setProductForm] = useState({ name: '', type: '活期' as Product['type'], expectedRate: '' as string | number, liquidity: '随时可取' as Product['liquidity'] });
+  const [investMsg, setInvestMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  const fetchAll = async () => {
+    setLoading(true);
+    try {
+      const res = await authFetch('/api/ledger');
+      const json = await res.json();
+      setAssets(json.assets ?? []);
+      setBalanceUpdates((json.assets ?? []).map((a: Account) => ({ name: a.name, balance: a.balance })));
+      setHoldings((json.holdings ?? []).filter((h: Holding) => h.status === 'active'));
+      setProducts(json.products ?? []);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { fetchAll(); }, []);
+
+  const handleUpdateBalance = async () => {
+    setBalanceMsg(null);
+    const res = await authFetch('/api/ledger/assets', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(balanceUpdates),
+    });
+    if (res.ok) {
+      setBalanceMsg({ kind: 'ok', text: '余额已更新' });
+      await fetchAll();
+    } else {
+      setBalanceMsg({ kind: 'err', text: '更新失败' });
+    }
+  };
+
+  const handleToggleHolding = async (name: string, hasHolding: boolean) => {
+    await authFetch('/api/ledger/assets/holding-toggle', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, hasHolding }),
+    });
+    await fetchAll();
+  };
+
+  const handleSaveHolding = async () => {
+    if (!expandedHoldingForm) return;
+    const accOwner = assets.find(a => a.name === expandedHoldingForm.accountName)?.owner ?? '联合';
+    const holding: Holding = {
+      holdingId: expandedHoldingForm.holding?.holdingId ?? `hold-${Date.now()}`,
+      accountName: expandedHoldingForm.accountName,
+      productId: holdingForm.productId,
+      currentAmount: Number(holdingForm.currentAmount),
+      costAmount: Number(holdingForm.costAmount),
+      gainAmount: Number(holdingForm.gainAmount),
+      lastSyncedAt: holdingForm.syncMonth + '-01',
+      syncMonth: holdingForm.syncMonth,
+      owner: accOwner,
+      note: holdingForm.note,
+      status: 'active',
+    };
+    await authFetch('/api/ledger/holdings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(holding),
+    });
+    if (holdingForm.productId && holdingForm.productName) {
+      await authFetch('/api/ledger/products', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productId: holdingForm.productId, name: holdingForm.productName, type: holdingForm.productType, expectedRate: holdingForm.productExpectedRate === '' ? null : Number(holdingForm.productExpectedRate), liquidity: holdingForm.productLiquidity }),
+      });
+    }
+    setExpandedHoldingForm(null);
+    setInvestMsg({ kind: 'ok', text: '持仓已保存' });
+    await fetchAll();
+  };
+
+  const handleSaveProduct = async () => {
+    const productId = `prod-${Date.now()}`;
+    await authFetch('/api/ledger/products', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ productId, name: productForm.name, type: productForm.type, expectedRate: productForm.expectedRate === '' ? null : Number(productForm.expectedRate), liquidity: productForm.liquidity }),
+    });
+    setShowNewProduct(false);
+    setProductForm({ name: '', type: '活期', expectedRate: '', liquidity: '随时可取' });
+    await fetchAll();
+    return productId;
+  };
+
+  const handleClearHolding = async (holdingId: string) => {
+    await authFetch('/api/ledger/holdings/clear', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ holdingId }),
+    });
+    setInvestMsg({ kind: 'ok', text: '已清仓' });
+    await fetchAll();
+  };
+
+  if (loading) return <div className="ledger-card p-8 text-center text-[12px] text-ledger-muted">加载中…</div>;
+
+  const catLabel = (cat: string) => ({ savings: '储蓄', fund: '消费基金', cashflow: '现金流', debt: '负债' }[cat] ?? cat);
+
+  return (
+    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col gap-6">
+      {/* Sub Tab 切换 */}
+      <div className="flex gap-2">
+        {(['balance', 'investment'] as const).map(t => (
+          <button key={t} onClick={() => setSubTab(t)}
+            className={cn('px-4 py-2 text-[12px] rounded-xl border transition-all',
+              subTab === t ? 'bg-ledger-fg text-white border-ledger-fg' : 'bg-white text-ledger-muted border-ledger-border hover:border-ledger-fg/30')}>
+            {t === 'balance' ? '手动更新余额' : '理财配置'}
+          </button>
+        ))}
+      </div>
+
+      {/* 手动更新余额 */}
+      {subTab === 'balance' && (
+        <div className="ledger-card space-y-4">
+          <h2 className="font-serif italic text-xl text-ledger-fg">手动更新余额</h2>
+          {assets.map((acc, i) => (
+            <div key={acc.name} className="flex items-center gap-3">
+              <div className="flex-1">
+                <p className="text-[12px] text-ledger-fg">{acc.name}</p>
+                <p className="text-[10px] text-ledger-muted">{acc.owner} · {catLabel(acc.category)}</p>
+              </div>
+              <input type="number"
+                value={balanceUpdates[i]?.balance ?? ''}
+                onChange={e => setBalanceUpdates(prev => prev.map((a, j) => j === i ? { ...a, balance: e.target.value === '' ? null : Number(e.target.value) } : a))}
+                className="w-32 border border-ledger-border rounded-xl px-3 py-2.5 text-[13px] text-right bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="—" />
+            </div>
+          ))}
+          {balanceMsg && (
+            <div className={cn('text-xs px-3 py-2 rounded-lg', balanceMsg.kind === 'ok' ? 'text-emerald-700 bg-emerald-50' : 'text-rose-700 bg-rose-50')}>
+              {balanceMsg.text}
+            </div>
+          )}
+          <button onClick={handleUpdateBalance}
+            className="w-full py-3 bg-ledger-fg text-white rounded-xl text-[13px] font-medium hover:bg-ledger-fg/90 transition-all flex items-center justify-center gap-2">
+            <Check size={15} /> 更新余额
+          </button>
+        </div>
+      )}
+
+      {/* 理财配置 */}
+      {subTab === 'investment' && (
+        <div className="ledger-card space-y-4">
+          <h2 className="font-serif italic text-xl text-ledger-fg">理财配置</h2>
+          {investMsg && (
+            <div className={cn('text-xs px-3 py-2 rounded-lg', investMsg.kind === 'ok' ? 'text-emerald-700 bg-emerald-50' : 'text-rose-700 bg-rose-50')}>
+              {investMsg.text}
+            </div>
+          )}
+
+          {/* 未开启理财的账户 */}
+          {assets.filter(a => !a.hasHolding && (a.category === 'savings' || a.category === 'fund')).map(acc => (
+            <div key={acc.name} className="flex items-center justify-between py-2 px-3 border border-ledger-border rounded-xl">
+              <div>
+                <p className="text-[12px] text-ledger-fg">{acc.name}</p>
+                <p className="text-[10px] text-ledger-muted">{acc.owner} · {catLabel(acc.category)}</p>
+              </div>
+              <button onClick={() => handleToggleHolding(acc.name, true)}
+                className="text-[11px] px-3 py-1.5 border border-ledger-border rounded-lg text-ledger-muted hover:text-ledger-fg transition-all">
+                开启理财
+              </button>
+            </div>
+          ))}
+
+          {/* 已开启理财的账户 */}
+          {assets.filter(a => a.hasHolding).map(acc => (
+            <div key={acc.name} className="border border-ledger-border rounded-xl overflow-hidden">
+              <div className="flex items-center justify-between px-3 py-2.5 bg-ledger-bg/50">
+                <div>
+                  <p className="text-[12px] font-medium text-ledger-fg">{acc.name}</p>
+                  <p className="text-[10px] text-ledger-muted">{acc.owner} · {catLabel(acc.category)}</p>
+                </div>
+                <button
+                  onClick={() => { setExpandedHoldingForm({ accountName: acc.name }); setHoldingForm({ productId: '', currentAmount: 0, costAmount: 0, gainAmount: 0, note: '', syncMonth: format(new Date(), 'yyyy-MM'), productName: '', productType: '活期', productExpectedRate: '', productLiquidity: '随时可取' }); }}
+                  className="text-[11px] px-3 py-1.5 bg-ledger-fg text-white rounded-lg hover:bg-ledger-fg/90 transition-all flex items-center gap-1">
+                  <PlusCircle size={12} /> 添加持仓
+                </button>
+              </div>
+
+              {/* 持仓列表 */}
+              {holdings.filter(h => h.accountName === acc.name).map(h => {
+                const prod = products.find(p => p.productId === h.productId);
+                const hGain = (h as any).gainAmount ?? (h.currentAmount - h.costAmount);
+                return (
+                  <div key={h.holdingId} className="flex items-center justify-between px-3 py-2 border-t border-ledger-border">
+                    <div>
+                      <p className="text-[12px] text-ledger-fg">{prod?.name ?? '未知产品'}</p>
+                      <p className="text-[10px] text-ledger-muted">{prod?.type} · 本金 ¥{(h.currentAmount - hGain).toFixed(0)} · {h.lastSyncedAt}</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[12px] text-ledger-fg">¥{h.currentAmount.toLocaleString()}</span>
+                      <button onClick={() => {
+                        setExpandedHoldingForm({ accountName: acc.name, holding: h });
+                        setHoldingForm({ productId: h.productId, currentAmount: h.currentAmount, costAmount: h.costAmount, gainAmount: (h as any).gainAmount ?? (h.currentAmount - h.costAmount), note: h.note ?? '', syncMonth: h.syncMonth, productName: prod?.name ?? '', productType: prod?.type ?? '活期', productExpectedRate: prod?.expectedRate ?? '', productLiquidity: prod?.liquidity ?? '随时可取' });
+                      }} className="text-[10px] text-ledger-muted hover:text-ledger-fg transition-colors min-w-[44px] min-h-[44px] flex items-center justify-center">编辑</button>
+                      <button onClick={() => handleClearHolding(h.holdingId)}
+                        className="text-[10px] text-ledger-muted hover:text-rose-600 transition-colors min-w-[44px] min-h-[44px] flex items-center justify-center">清仓</button>
+                    </div>
+                  </div>
+                );
+              })}
+              {holdings.filter(h => h.accountName === acc.name).length === 0 && (
+                <p className="text-[11px] text-ledger-muted px-3 py-2 border-t border-ledger-border">暂无持仓，点击「添加持仓」配置</p>
+              )}
+            </div>
+          ))}
+
+          {/* 持仓表单 */}
+          {expandedHoldingForm && (
+            <div className="border border-ledger-fg/20 rounded-xl p-4 space-y-4 bg-ledger-bg/30">
+              <p className="text-[11px] font-medium text-ledger-fg">{expandedHoldingForm.holding ? '编辑持仓' : '新增持仓'} · {expandedHoldingForm.accountName}</p>
+              <div>
+                <label className="text-[11px] text-ledger-muted mb-1.5 block">选择产品</label>
+                <div className="flex gap-2">
+                  <select value={holdingForm.productId} onChange={e => {
+                    const prod = products.find(p => p.productId === e.target.value);
+                    setHoldingForm(p => ({ ...p, productId: e.target.value, productName: prod?.name ?? '', productType: prod?.type ?? '活期', productExpectedRate: prod?.expectedRate ?? '', productLiquidity: prod?.liquidity ?? '随时可取' }));
+                  }} className="flex-1 border border-ledger-border rounded-xl px-3 py-2.5 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20">
+                    <option value="">-- 选择产品 --</option>
+                    {products.map(p => <option key={p.productId} value={p.productId}>{p.name} ({p.type})</option>)}
+                  </select>
+                  <button onClick={() => setShowNewProduct(true)} className="px-3 text-[11px] border border-ledger-border rounded-xl text-ledger-muted hover:text-ledger-fg transition-all">+ 新建</button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[11px] text-ledger-muted mb-1 block">当前市值</label>
+                  <input type="number" value={holdingForm.currentAmount || ''} onChange={e => setHoldingForm(p => ({ ...p, currentAmount: Number(e.target.value) }))} className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
+                </div>
+                <div>
+                  <label className="text-[11px] text-ledger-muted mb-1 block">持仓收益</label>
+                  <input type="number" value={holdingForm.gainAmount || ''} onChange={e => setHoldingForm(p => ({ ...p, gainAmount: Number(e.target.value) }))} className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0（可为负）" />
+                </div>
+              </div>
+              <div>
+                <label className="text-[11px] text-ledger-muted mb-1 block">数据月份</label>
+                <input type="month" value={holdingForm.syncMonth} onChange={e => setHoldingForm(p => ({ ...p, syncMonth: e.target.value }))} className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" />
+              </div>
+              <div className="flex gap-2">
+                <button onClick={handleSaveHolding} disabled={!holdingForm.productId}
+                  className="flex-1 py-2.5 bg-ledger-fg text-white rounded-xl text-[12px] font-medium hover:bg-ledger-fg/90 disabled:opacity-40 transition-all flex items-center justify-center gap-2">
+                  <Check size={13} /> 保存持仓
+                </button>
+                <button onClick={() => setExpandedHoldingForm(null)} className="px-4 py-2.5 border border-ledger-border rounded-xl text-[12px] text-ledger-muted hover:text-ledger-fg transition-all">取消</button>
+              </div>
+            </div>
+          )}
+
+          {/* 新建产品表单 */}
+          {showNewProduct && (
+            <div className="border border-ledger-fg/20 rounded-xl p-4 space-y-4 bg-ledger-bg/30">
+              <p className="text-[11px] font-medium text-ledger-fg">新建理财产品</p>
+              <div>
+                <label className="text-[11px] text-ledger-muted mb-1.5 block">产品名称</label>
+                <input type="text" value={productForm.name} onChange={e => setProductForm(p => ({ ...p, name: e.target.value }))} className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="如：余额宝、沪深300指数" />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[11px] text-ledger-muted mb-1.5 block">产品类型</label>
+                  <select value={productForm.type} onChange={e => setProductForm(p => ({ ...p, type: e.target.value as Product['type'] }))} className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20">
+                    {(['活期', '定期', '指数基金', '其他'] as const).map(t => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] text-ledger-muted mb-1.5 block">流动性</label>
+                  <select value={productForm.liquidity} onChange={e => setProductForm(p => ({ ...p, liquidity: e.target.value as Product['liquidity'] }))} className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20">
+                    {(['随时可取', '1个月内', '1年以上'] as const).map(l => <option key={l} value={l}>{l}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <button onClick={handleSaveProduct} disabled={!productForm.name}
+                  className="flex-1 py-2.5 bg-ledger-fg text-white rounded-xl text-[12px] font-medium hover:bg-ledger-fg/90 disabled:opacity-40 transition-all flex items-center justify-center gap-2">
+                  <Check size={13} /> 保存产品
+                </button>
+                <button onClick={() => setShowNewProduct(false)} className="px-4 py-2.5 border border-ledger-border rounded-xl text-[12px] text-ledger-muted hover:text-ledger-fg transition-all">取消</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </motion.div>
   );
 }

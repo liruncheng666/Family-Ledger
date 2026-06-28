@@ -474,7 +474,7 @@ async function startServer() {
   });
 
   app.post("/api/ledger/sync", requireAuth, async (req: AuthedRequest, res) => {
-    const updates: { holdingId: string; currentAmount: number; syncMonth?: string }[] = req.body.updates;
+    const updates: { holdingId: string; currentAmount: number; gainAmount?: number; syncMonth?: string }[] = req.body.updates;
     const data = await getLedger();
     const fid = req.family!.familyId;
     const now = new Date().toISOString().split("T")[0];
@@ -483,6 +483,10 @@ async function startServer() {
       const holding = data.holdings.find(h => h.holdingId === upd.holdingId && h.familyId === fid);
       if (holding) {
         holding.currentAmount = upd.currentAmount;
+        // gainAmount 直接存入（用户从 App 抄入的持仓收益）
+        if (upd.gainAmount !== undefined) {
+          (holding as any).gainAmount = upd.gainAmount;
+        }
         holding.lastSyncedAt = now;
         holding.syncMonth = upd.syncMonth ?? now.slice(0, 7);
       }
@@ -494,14 +498,18 @@ async function startServer() {
     for (const accountName of accountNames) {
       const accHoldings = data.holdings.filter(h => h.accountName === accountName && h.status === "active" && h.familyId === fid);
       const total = accHoldings.reduce((s, h) => s + h.currentAmount, 0);
-      const cost = accHoldings.reduce((s, h) => s + h.costAmount, 0);
       const syncMonth = updates[0]?.syncMonth ?? now.slice(0, 7);
+      // 快照 gainAmount：优先用持仓级 gainAmount 之和，降级用 total - cost
+      const hasGainAmount = accHoldings.some(h => (h as any).gainAmount !== undefined);
+      const snapshotGain = hasGainAmount
+        ? accHoldings.reduce((s, h) => s + ((h as any).gainAmount ?? (h.currentAmount - h.costAmount)), 0)
+        : accHoldings.reduce((s, h) => s + (h.currentAmount - h.costAmount), 0);
       data.snapshots = data.snapshots.filter(s => !(s.accountName === accountName && s.syncMonth === syncMonth && s.familyId === fid));
       const snap: AccountSnapshot = {
         snapshotId: `${accountName}-${syncMonth}-${randomUUID()}`,
         accountName,
         totalAmount: total,
-        gainAmount: total - cost,
+        gainAmount: snapshotGain,
         syncMonth,
         snapshotDate: now,
         familyId: fid,
