@@ -4,7 +4,7 @@ import {
 } from 'recharts';
 import {
   TrendingUp, History, PlusCircle, Check, X, ArrowUpRight, ChevronRight,
-  TrendingDown, Wallet, PiggyBank, BarChart2, Lightbulb, LogOut, UserCircle, Crown
+  TrendingDown, Wallet, PiggyBank, BarChart2, Lightbulb, LogOut, Crown
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format, parseISO } from 'date-fns';
@@ -19,30 +19,38 @@ import AccountCenter from './pages/AccountCenter';
 type ActiveKpi = 'assets' | 'operations' | 'savings' | 'investment';
 type ViewKey = string; // '联合' 或 任一 HouseholdMember.name
 
-const StatCard = ({ title, value, subtext, trend, active, onClick, gainColor }: any) => (
+const StatCard = ({ title, value, subtext, subtextGain, trend, trendLabel, active, onClick }: any) => (
   <div
     onClick={onClick}
     className={cn(
-      "ledger-card flex flex-col gap-4 transition-all",
+      "ledger-card flex flex-col gap-3 transition-all",
       onClick ? "cursor-pointer hover:-translate-y-0.5 hover:shadow-[0_8px_32px_rgba(0,0,0,0.08)]" : "ledger-card-hover",
       active ? "ring-2 ring-ledger-fg/20 shadow-[0_8px_32px_rgba(0,0,0,0.08)]" : ""
     )}
   >
-    <span className="text-[11px] tracking-[0.08em] text-ledger-muted font-medium">{title}</span>
-    <div className="flex flex-col gap-1">
-      <div className="flex items-baseline justify-between gap-4">
-        <span className={cn("font-mono font-medium text-2xl tracking-tight", gainColor ? "text-[#C0392B]" : "text-ledger-fg")}>{value}</span>
+    <span className="text-[12px] md:text-[11px] tracking-[0.06em] text-ledger-muted font-medium">{title}</span>
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-baseline justify-between gap-2">
+        {/* 主值始终黑色 */}
+        <span className="font-mono font-medium text-[22px] md:text-2xl tracking-tight leading-none text-ledger-fg">{value}</span>
         {trend !== undefined && (
           <span className={cn(
-            "text-[10px] font-mono px-2 py-0.5 rounded-lg flex items-center gap-1 shrink-0",
+            "text-[11px] font-mono px-2 py-0.5 rounded-lg flex items-center gap-1 shrink-0",
             trend >= 0 ? "text-[#C0392B] bg-red-50" : "text-[#2D7A4F] bg-emerald-50"
           )}>
             {trend >= 0 ? <TrendingUp size={11} /> : <TrendingDown size={11} />}
-            {Math.abs(trend)}%
+            {trendLabel ?? `${Math.abs(trend)}%`}
           </span>
         )}
       </div>
-      <p className="text-[11px] text-ledger-muted leading-relaxed mt-1">{subtext}</p>
+      {/* 普通副文字 */}
+      {subtext && <p className="text-[12px] text-ledger-muted leading-relaxed">{subtext}</p>}
+      {/* 涨幅副文字：红绿色 */}
+      {subtextGain && (
+        <p className={cn("text-[12px] font-mono leading-relaxed", subtextGain.amount >= 0 ? "text-[#C0392B]" : "text-[#2D7A4F]")}>
+          {subtextGain.amount >= 0 ? '+' : ''}{formatCurrency(subtextGain.amount)}
+        </p>
+      )}
     </div>
     {active && <div className="h-0.5 bg-ledger-fg rounded-full mt-1" />}
   </div>
@@ -71,36 +79,48 @@ const Illustration = ({ type }: { type: 'mountain' | 'leaf' | 'abstract' }) => (
   </div>
 );
 
-const Modal = ({ isOpen, onClose, title, children }: any) => (
-  <AnimatePresence>
-    {isOpen && (
-      <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-6">
-        {/* 背景遮罩 */}
-        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-          onClick={onClose} className="absolute inset-0 bg-slate-900/20 backdrop-blur-sm" />
-        {/* 弹窗：手机底部滑入，桌面居中缩放 */}
-        <motion.div
-          initial={{ opacity: 0, y: '100%' }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: '100%' }}
-          transition={{ type: 'spring', damping: 30, stiffness: 300 }}
-          className="relative w-full md:max-w-2xl bg-white rounded-t-[24px] md:rounded-2xl p-5 md:p-8 shadow-[0_-4px_32px_rgba(0,0,0,0.08)] md:shadow-[0_16px_48px_-8px_rgba(0,0,0,0.12)] border-t md:border border-ledger-border"
-          style={{ paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom))' }}
-        >
-          {/* 手机端拖拽指示条 */}
-          <div className="md:hidden w-10 h-1 bg-ledger-border rounded-full mx-auto mb-4" />
-          <div className="flex justify-between items-center mb-5 md:mb-8">
-            <h2 className="font-serif italic text-lg md:text-xl text-ledger-fg">{title}</h2>
-            <button onClick={onClose} className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-ledger-bg hover:bg-slate-100 transition-colors rounded-full text-ledger-muted">
-              <X size={18} strokeWidth={2} />
-            </button>
-          </div>
-          <div className="max-h-[75vh] overflow-y-auto px-1 custom-scrollbar">{children}</div>
-        </motion.div>
-      </div>
-    )}
-  </AnimatePresence>
-);
+const Modal = ({ isOpen, onClose, title, children }: any) => {
+  // 弹窗打开时锁定背景滚动
+  React.useEffect(() => {
+    if (isOpen) {
+      document.body.style.overflow = 'hidden';
+    } else {
+      document.body.style.overflow = '';
+    }
+    return () => { document.body.style.overflow = ''; };
+  }, [isOpen]);
+
+  return (
+    <AnimatePresence>
+      {isOpen && (
+        <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-6">
+          {/* 背景遮罩 */}
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            onClick={onClose} className="absolute inset-0 bg-slate-900/30 backdrop-blur-sm" />
+          {/* 弹窗：手机底部滑入，桌面居中缩放 */}
+          <motion.div
+            initial={{ opacity: 0, y: '100%' }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: '100%' }}
+            transition={{ type: 'spring', damping: 30, stiffness: 300 }}
+            className="relative w-full md:max-w-2xl bg-white rounded-t-[24px] md:rounded-2xl shadow-[0_-4px_32px_rgba(0,0,0,0.1)] md:shadow-[0_16px_48px_-8px_rgba(0,0,0,0.12)] border-t md:border border-ledger-border"
+            style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+          >
+            {/* 手机端拖拽指示条 */}
+            <div className="md:hidden w-10 h-1 bg-black/10 rounded-full mx-auto mt-3" />
+            <div className="flex justify-between items-center px-5 md:px-8 pt-4 md:pt-8 pb-4 border-b border-ledger-border">
+              <h2 className="font-serif italic text-[18px] md:text-xl text-ledger-fg">{title}</h2>
+              <button onClick={onClose} className="w-[44px] h-[44px] flex items-center justify-center bg-ledger-bg hover:bg-slate-100 transition-colors rounded-full text-ledger-muted">
+                <X size={20} strokeWidth={2} />
+              </button>
+            </div>
+            <div className="px-5 md:px-8 py-5 md:py-8 max-h-[78vh] overflow-y-auto overscroll-contain custom-scrollbar">{children}</div>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+};
 
 export default function App() {
   const { state, refresh, setState } = useAuth();
@@ -139,7 +159,6 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
   const [activeKpi, setActiveKpi] = useState<ActiveKpi>('assets');
   const [showEntryModal, setShowEntryModal] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
-  const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [entryTab, setEntryTab] = useState<'income' | 'investment'>('income');
   // 理财月度更新：每个持仓的 currentAmount 和 gainAmount
   const [monthlyUpdates, setMonthlyUpdates] = useState<Record<string, { currentAmount: number; gainAmount: number }>>({});
@@ -373,14 +392,22 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
     });
   }, [data.holdings, data.assets, activeView]);
 
-  // 账面总收益
+  // 账面总收益（优先用 gainAmount，降级用 currentAmount - costAmount）
   const totalInvestmentGain = useMemo(() =>
-    activeHoldings.reduce((s, h) => s + (h.currentAmount - h.costAmount), 0),
+    activeHoldings.reduce((s, h) => s + ((h as any).gainAmount ?? (h.currentAmount - h.costAmount)), 0),
   [activeHoldings]);
 
-  // 总本金
+  // 总市值
+  const totalInvestmentValue = useMemo(() =>
+    activeHoldings.reduce((s, h) => s + h.currentAmount, 0),
+  [activeHoldings]);
+
+  // 总本金（反推）
   const totalInvestmentCost = useMemo(() =>
-    activeHoldings.reduce((s, h) => s + h.costAmount, 0),
+    activeHoldings.reduce((s, h) => {
+      const gain = (h as any).gainAmount ?? (h.currentAmount - h.costAmount);
+      return s + (h.currentAmount - gain);
+    }, 0),
   [activeHoldings]);
 
   // 综合预期年化（加权平均）
@@ -479,8 +506,8 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
     : activeKpi === 'operations' ? balanceChartData
     : activeKpi === 'savings' ? savingsChartData
     : investmentChartData;
-  const activeChartLabel = activeKpi === 'assets' ? '储蓄资产' : activeKpi === 'operations' ? '月结余' : activeKpi === 'savings' ? '月储蓄' : '理财收益';
-  const activeChartValue = activeKpi === 'assets' ? totalAssets : activeKpi === 'operations' ? monthlyBalance : activeKpi === 'savings' ? monthlySavings : totalInvestmentGain;
+  const activeChartLabel = activeKpi === 'assets' ? '储蓄资产' : activeKpi === 'operations' ? '月结余' : activeKpi === 'savings' ? '月储蓄' : '理财市值';
+  const activeChartValue = activeKpi === 'assets' ? totalAssets : activeKpi === 'operations' ? monthlyBalance : activeKpi === 'savings' ? monthlySavings : totalInvestmentValue;
 
   // ── 理财管理 Modal 状态 ──────────────────────────────────────────
   const [expandedAccount, setExpandedAccount] = useState<string | null>(null);
@@ -545,7 +572,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
 
   const handleSaveHolding = async () => {
     if (!showHoldingForm) return;
-    const accOwner = data.assets.find(a => a.name === showHoldingForm.accountName)?.owner ?? '联合';
+    const accOwner = data.assets.find(a => a.name === showHoldingForm.accountName)?.owner ?? context.member.name;
     const holding: Holding = {
       holdingId: showHoldingForm.holding?.holdingId ?? `hold-${Date.now()}`,
       accountName: showHoldingForm.accountName,
@@ -724,30 +751,15 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
               className="md:hidden flex items-center justify-center w-9 h-9 text-ledger-muted hover:text-ledger-fg border border-ledger-border rounded-xl bg-white transition-all">
               <History size={16} />
             </button>
-            {/* 账号入口 */}
-            <div className="relative">
-              <button
-                onClick={() => setShowAccountMenu(s => !s)}
-                className="flex items-center gap-2 px-2.5 py-2 md:px-3 text-[12px] text-ledger-fg border border-ledger-border rounded-xl bg-white hover:bg-ledger-bg transition-all min-w-[44px] min-h-[44px]"
-              >
-                <Avatar name={context.member.name} src={context.user.avatar} size={24} />
-                <span className="hidden md:inline">{context.member.name}</span>
-                {context.member.permissionLevel === 'owner' && <Crown size={12} className="text-amber-500" />}
-              </button>
-              {showAccountMenu && (
-                <>
-                  <div className="fixed inset-0 z-30" onClick={() => setShowAccountMenu(false)} />
-                  <div className="absolute right-0 top-full mt-2 w-44 bg-white border border-ledger-border rounded-xl shadow-[0_8px_32px_rgba(0,0,0,0.08)] z-40 py-1.5">
-                    <button
-                      onClick={() => { setShowAccountMenu(false); onOpenAccount(); }}
-                      className="w-full flex items-center gap-2 px-3 py-2 text-[12px] text-ledger-fg hover:bg-ledger-bg text-left"
-                    >
-                      <UserCircle size={14} /> 账户中心
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
+            {/* 账号入口 - 直接跳转个人中心 */}
+            <button
+              onClick={onOpenAccount}
+              className="flex items-center gap-2 px-2.5 py-2 md:px-3 text-[12px] text-ledger-fg border border-ledger-border rounded-xl bg-white hover:bg-ledger-bg transition-all min-w-[44px] min-h-[44px]"
+            >
+              <Avatar name={context.member.name} src={context.user.avatar} size={24} />
+              <span className="hidden md:inline">{context.member.name}</span>
+              {context.member.permissionLevel === 'owner' && <Crown size={12} className="text-amber-500" />}
+            </button>
           </div>
         </header>
 
@@ -756,7 +768,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
           {(['联合', ...data.members.map(m => m.name)] as ViewKey[]).map(v => (
             <button key={v} onClick={() => setActiveView(v)}
               className={cn(
-                "px-4 py-1.5 text-[12px] rounded-full border transition-all",
+                "px-4 py-2 text-[14px] rounded-full border transition-all",
                 activeView === v
                   ? "bg-ledger-fg text-white border-ledger-fg"
                   : "bg-white text-ledger-muted border-ledger-border hover:border-ledger-fg/30"
@@ -794,14 +806,20 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
               onClick={() => setActiveKpi('savings')}
             />
             <StatCard
-              title="理财收益"
-              value={activeHoldings.length === 0 ? '—' : (isInvestmentStale ? '数据较旧' : (totalInvestmentGain >= 0 ? '+' : '') + formatCurrency(totalInvestmentGain))}
+              title="理财市值"
+              value={activeHoldings.length === 0 ? '—' : (isInvestmentStale ? '数据较旧' : formatCurrency(totalInvestmentValue))}
               subtext={activeHoldings.length === 0
                 ? '点击配置理财账户'
-                : `本金 ${formatCurrency(totalInvestmentCost)}${totalInvestmentCost > 0 ? ` · 实际涨幅 ${((totalInvestmentGain / totalInvestmentCost) * 100).toFixed(2)}%` : ''}`}
+                : undefined}
+              subtextGain={activeHoldings.length > 0 && !isInvestmentStale
+                ? { amount: totalInvestmentGain, cost: totalInvestmentCost }
+                : undefined}
+              trend={activeHoldings.length > 0 && !isInvestmentStale && totalInvestmentCost > 0 ? totalInvestmentGain : undefined}
+              trendLabel={activeHoldings.length > 0 && !isInvestmentStale && totalInvestmentCost > 0
+                ? `${totalInvestmentGain >= 0 ? '+' : ''}${((totalInvestmentGain / totalInvestmentCost) * 100).toFixed(1)}%`
+                : undefined}
               active={activeKpi === 'investment'}
               onClick={() => setActiveKpi('investment')}
-              gainColor={activeHoldings.length > 0 && !isInvestmentStale}
             />
           </div>
         </section>
@@ -1324,8 +1342,8 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
           {(['income', 'investment'] as const).map(tab => (
             <button key={tab} onClick={() => setEntryTab(tab)}
               className={cn(
-                "px-4 py-2 text-[12px] rounded-xl border transition-all",
-                entryTab === tab ? "bg-ledger-fg text-white border-ledger-fg" : "bg-white text-ledger-muted border-ledger-border hover:border-ledger-fg/30"
+                "flex-1 py-3 text-[15px] rounded-xl border transition-all font-medium",
+                entryTab === tab ? "bg-ledger-fg text-white border-ledger-fg" : "bg-white text-ledger-muted border-ledger-border"
               )}>
               {tab === 'income' ? '月度收入分配' : '理财月度更新'}
             </button>
@@ -1336,13 +1354,13 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
           <div className="space-y-5">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="text-[11px] text-ledger-muted mb-1.5 block">月份</label>
+                <label className="text-[13px] text-ledger-muted mb-2 block">月份</label>
                 <input type="month" value={newEntry.month}
                   onChange={e => setNewEntry(p => ({ ...p, month: e.target.value }))}
                   className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" />
               </div>
               <div>
-                <label className="text-[11px] text-ledger-muted mb-1.5 block">归属</label>
+                <label className="text-[13px] text-ledger-muted mb-2 block">归属</label>
                 <select value={newEntry.owner}
                   onChange={e => setNewEntry(p => ({ ...p, owner: e.target.value as ViewKey }))}
                   className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20">
@@ -1355,13 +1373,13 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="text-[11px] text-ledger-muted mb-1.5 block">{ownerName} · 税后收入</label>
+                <label className="text-[13px] text-ledger-muted mb-2 block">{ownerName} · 税后收入</label>
                 <input type="number" value={newEntry.incomeRun || ''}
                   onChange={e => setNewEntry(p => ({ ...p, incomeRun: Number(e.target.value) }))}
                   className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
               </div>
               <div>
-                <label className="text-[11px] text-ledger-muted mb-1.5 block">{spouseName} · 税后收入</label>
+                <label className="text-[13px] text-ledger-muted mb-2 block">{spouseName} · 税后收入</label>
                 <input type="number" value={newEntry.incomeNing || ''}
                   onChange={e => setNewEntry(p => ({ ...p, incomeNing: Number(e.target.value) }))}
                   className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
@@ -1396,13 +1414,13 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
               <p className="text-[10px] text-ledger-muted">仅在资金真实到账时填写，如基金赎回、固定理财到期。</p>
               <div className="flex items-center gap-3">
                 <div className="flex-1">
-                  <label className="text-[11px] text-ledger-muted mb-1 block">到账金额</label>
+                  <label className="text-[13px] text-ledger-muted mb-2 block">到账金额</label>
                   <input type="number" value={newEntry.investmentIncome || ''}
                     onChange={e => setNewEntry(p => ({ ...p, investmentIncome: Number(e.target.value) }))}
                     className="w-full border border-ledger-border rounded-xl px-3 py-2 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
                 </div>
                 <div className="flex-1">
-                  <label className="text-[11px] text-ledger-muted mb-1 block">来源说明</label>
+                  <label className="text-[13px] text-ledger-muted mb-2 block">来源说明</label>
                   <input type="text" value={newEntry.investmentIncomeNote || ''}
                     onChange={e => setNewEntry(p => ({ ...p, investmentIncomeNote: e.target.value }))}
                     className="w-full border border-ledger-border rounded-xl px-3 py-2 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="如：教育金账户基金赎回" />
@@ -1410,8 +1428,8 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
               </div>
             </div>
             <button onClick={handleSubmitEntry}
-              className="w-full py-3 bg-ledger-fg text-white rounded-xl text-[13px] font-medium hover:bg-ledger-fg/90 transition-all flex items-center justify-center gap-2">
-              <Check size={15} /> 保存记录
+              className="w-full py-4 bg-ledger-fg text-white rounded-xl text-[15px] font-medium hover:bg-ledger-fg/90 transition-all flex items-center justify-center gap-2">
+              <Check size={16} /> 保存记录
             </button>
           </div>
         )}
@@ -1429,7 +1447,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
               <>
                 {/* 月份选择 */}
                 <div>
-                  <label className="text-[11px] text-ledger-muted mb-1.5 block">数据月份</label>
+                  <label className="text-[13px] text-ledger-muted mb-2 block">数据月份</label>
                   <input type="month" value={monthlyUpdateMonth}
                     onChange={e => setMonthlyUpdateMonth(e.target.value)}
                     className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" />
@@ -1475,7 +1493,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                             </div>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                               <div>
-                                <label className="text-[11px] text-ledger-muted mb-1 block">当前市值</label>
+                                <label className="text-[13px] text-ledger-muted mb-2 block">当前市值</label>
                                 <input type="number"
                                   value={monthlyUpdates[h.holdingId]?.currentAmount ?? h.currentAmount}
                                   onChange={e => setMonthlyUpdates(prev => ({
@@ -1485,7 +1503,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                                   className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[12px] bg-ledger-bg focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" />
                               </div>
                               <div>
-                                <label className="text-[11px] text-ledger-muted mb-1 block">持仓收益（可为负）</label>
+                                <label className="text-[13px] text-ledger-muted mb-2 block">持仓收益（可为负）</label>
                                 <input type="number"
                                   value={monthlyUpdates[h.holdingId]?.gainAmount ?? (h.gainAmount ?? (h.currentAmount - h.costAmount))}
                                   onChange={e => setMonthlyUpdates(prev => ({
@@ -1525,8 +1543,8 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                     setShowEntryModal(false);
                     setMonthlyUpdates({});
                   }}
-                  className="w-full py-3 bg-ledger-fg text-white rounded-xl text-[13px] font-medium hover:bg-ledger-fg/90 transition-all flex items-center justify-center gap-2">
-                  <Check size={15} /> 保存本月快照（{monthlyUpdateMonth}）
+                  className="w-full py-4 bg-ledger-fg text-white rounded-xl text-[15px] font-medium hover:bg-ledger-fg/90 transition-all flex items-center justify-center gap-2">
+                  <Check size={16} /> 保存本月快照（{monthlyUpdateMonth}）
                 </button>
               </>
             )}

@@ -22,6 +22,18 @@
     @apply bg-ledger-bg text-ledger-fg antialiased;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
+
+  /* 防止 iOS 输入框 focus 时自动缩放（低于16px会触发） */
+  input, select, textarea {
+    font-size: 16px !important;
+  }
+
+  /* 桌面端恢复正常字号 */
+  @media (min-width: 768px) {
+    input, select, textarea {
+      font-size: inherit !important;
+    }
+  }
 }
 
 @layer components {
@@ -38,7 +50,7 @@
   }
 
   .ledger-section-title {
-    @apply text-[11px] tracking-[0.15em] font-medium text-ledger-muted mb-4 md:mb-8 flex items-center gap-4;
+    @apply text-[12px] md:text-[11px] tracking-[0.12em] font-medium text-ledger-muted mb-4 md:mb-8 flex items-center gap-4;
   }
 
   .ledger-section-title::after {

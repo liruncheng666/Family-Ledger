@@ -737,7 +737,8 @@ function DataTab({ context }: { context: AuthContext }) {
 
   const handleSaveHolding = async () => {
     if (!expandedHoldingForm) return;
-    const accOwner = assets.find(a => a.name === expandedHoldingForm.accountName)?.owner ?? '联合';
+    // owner 跟账户走
+    const holdingOwner = assets.find(a => a.name === expandedHoldingForm.accountName)?.owner ?? context.member.name;
     const holding: Holding = {
       holdingId: expandedHoldingForm.holding?.holdingId ?? `hold-${Date.now()}`,
       accountName: expandedHoldingForm.accountName,
@@ -747,7 +748,7 @@ function DataTab({ context }: { context: AuthContext }) {
       gainAmount: Number(holdingForm.gainAmount),
       lastSyncedAt: holdingForm.syncMonth + '-01',
       syncMonth: holdingForm.syncMonth,
-      owner: accOwner,
+      owner: holdingOwner,
       note: holdingForm.note,
       status: 'active',
     };
