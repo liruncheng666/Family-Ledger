@@ -46,6 +46,28 @@ async function saveLedger(data: LedgerData) {
   await fs.writeFile(LEDGER_FILE, JSON.stringify(data, null, 2));
 }
 
+// ── 写串行化（P0-2） ────────────────────────────────────────────────
+// 问题：getLedger→改→saveLedger 是「读整个文件→内存改→写回」的无锁流程。
+// 两个账号并发写时，后写的会用自己的旧快照覆盖前写的全部改动（lost update）。
+// 解决：用一条 Promise 链把所有「读-改-写」串成队列，任一时刻只有一个 mutator 在跑。
+let ledgerWriteQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * 串行化的「读-改-写」。mutator 拿到最新 ledger，就地修改（或返回新对象），
+ * 返回值可作为响应数据带出。整个过程在队列中独占执行，杜绝并发覆盖。
+ */
+function mutateLedger<R>(mutator: (data: LedgerData) => R | Promise<R>): Promise<R> {
+  const run = ledgerWriteQueue.then(async () => {
+    const data = await getLedger();
+    const result = await mutator(data);
+    await saveLedger(data);
+    return result;
+  });
+  // 无论成功失败都让队列继续，避免一次异常卡死后续所有写
+  ledgerWriteQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
 // ── Session 存储（实现细节，非业务对象） ──────────────────────────
 
 interface SessionRecord {
@@ -192,9 +214,11 @@ async function startServer() {
       res.status(401).json({ error: "用户名或密码错误" });
       return;
     }
-    // 更新 last_login_at
-    user.lastLoginAt = new Date().toISOString();
-    await saveLedger(ledger);
+    // 更新 last_login_at（串行化写）
+    await mutateLedger(d => {
+      const u = d.users.find(u => u.userId === user.userId);
+      if (u) u.lastLoginAt = new Date().toISOString();
+    });
     // 创建 session
     const session = await createSession(user.userId);
     setSessionCookie(res, session.sessionId);
@@ -236,14 +260,16 @@ async function startServer() {
       res.status(400).json({ error: "头像图片过大（限制 1MB）" });
       return;
     }
-    const ledger = await getLedger();
-    const user = ledger.users.find(u => u.userId === req.user!.userId);
-    if (!user) {
+    const found = await mutateLedger(d => {
+      const user = d.users.find(u => u.userId === req.user!.userId);
+      if (!user) return false;
+      user.avatar = avatar;
+      return true;
+    });
+    if (!found) {
       res.status(404).json({ error: "用户不存在" });
       return;
     }
-    user.avatar = avatar;
-    await saveLedger(ledger);
     res.json({ success: true, avatar: avatar ?? null });
   });
 
@@ -258,19 +284,16 @@ async function startServer() {
       res.status(400).json({ error: "新密码至少 4 位" });
       return;
     }
-    const ledger = await getLedger();
-    const user = ledger.users.find(u => u.userId === req.user!.userId);
-    if (!user) {
-      res.status(404).json({ error: "用户不存在" });
-      return;
-    }
-    const ok = await bcrypt.compare(oldPassword, user.passwordHash);
-    if (!ok) {
-      res.status(401).json({ error: "旧密码错误" });
-      return;
-    }
-    user.passwordHash = await bcrypt.hash(newPassword, BCRYPT_COST);
-    await saveLedger(ledger);
+    const outcome = await mutateLedger(async d => {
+      const user = d.users.find(u => u.userId === req.user!.userId);
+      if (!user) return "notfound" as const;
+      const ok = await bcrypt.compare(oldPassword, user.passwordHash);
+      if (!ok) return "wrongpwd" as const;
+      user.passwordHash = await bcrypt.hash(newPassword, BCRYPT_COST);
+      return "ok" as const;
+    });
+    if (outcome === "notfound") { res.status(404).json({ error: "用户不存在" }); return; }
+    if (outcome === "wrongpwd") { res.status(401).json({ error: "旧密码错误" }); return; }
     res.json({ success: true });
   });
 
@@ -280,19 +303,22 @@ async function startServer() {
     res.json(req.family);
   });
 
-  app.patch("/api/family", requireAuth, requireOwner, async (req: AuthedRequest, res) => {
-    const ledger = await getLedger();
-    const fam = ledger.families.find(f => f.familyId === req.family!.familyId);
+  // 需求4：家庭信息（含月收入/储蓄配额）放开给所有成员编辑，去掉 requireOwner
+  app.patch("/api/family", requireAuth, async (req: AuthedRequest, res) => {
+    const { familyName, lifecycleStage, monthlyIncomeTarget, monthlySavingTarget } = req.body ?? {};
+    const fam = await mutateLedger(d => {
+      const fam = d.families.find(f => f.familyId === req.family!.familyId);
+      if (!fam) return null;
+      if (typeof familyName === "string" && familyName.trim()) fam.familyName = familyName.trim();
+      if (lifecycleStage !== undefined) fam.lifecycleStage = lifecycleStage;
+      if (monthlyIncomeTarget !== undefined) fam.monthlyIncomeTarget = monthlyIncomeTarget;
+      if (monthlySavingTarget !== undefined) fam.monthlySavingTarget = monthlySavingTarget;
+      return fam;
+    });
     if (!fam) {
       res.status(404).json({ error: "家庭不存在" });
       return;
     }
-    const { familyName, lifecycleStage, monthlyIncomeTarget, monthlySavingTarget } = req.body ?? {};
-    if (typeof familyName === "string" && familyName.trim()) fam.familyName = familyName.trim();
-    if (lifecycleStage !== undefined) fam.lifecycleStage = lifecycleStage;
-    if (monthlyIncomeTarget !== undefined) fam.monthlyIncomeTarget = monthlyIncomeTarget;
-    if (monthlySavingTarget !== undefined) fam.monthlySavingTarget = monthlySavingTarget;
-    await saveLedger(ledger);
     res.json(fam);
   });
 
@@ -309,41 +335,41 @@ async function startServer() {
 
   app.patch("/api/family/members/:memberId", requireAuth, requireOwner, async (req: AuthedRequest, res) => {
     const { memberId } = req.params;
-    const ledger = await getLedger();
-    const member = ledger.members.find(m => m.memberId === memberId && m.familyId === req.family!.familyId);
-    if (!member) {
-      res.status(404).json({ error: "成员不存在" });
+    const { name, role, incomeShareRatio } = req.body ?? {};
+    const result = await mutateLedger(d => {
+      const member = d.members.find(m => m.memberId === memberId && m.familyId === req.family!.familyId);
+      if (!member) return { error: "notfound" as const };
+      let cascadedCount = 0;
+      if (typeof name === "string" && name.trim() && name.trim() !== member.name) {
+        const newName = name.trim();
+        // 唯一性校验
+        const dup = d.members.find(m => m.familyId === member.familyId && m.memberId !== member.memberId && m.name === newName);
+        if (dup) return { error: "dup" as const, newName };
+        const oldName = member.name;
+        // 级联更新该家庭下所有 owner === oldName 的记录
+        const updateOwner = <T extends { owner?: string; familyId?: string }>(list: T[]) => {
+          for (const item of list) {
+            if (item.familyId === member.familyId && item.owner === oldName) {
+              item.owner = newName;
+              cascadedCount++;
+            }
+          }
+        };
+        updateOwner(d.assets as Account[]);
+        updateOwner(d.records as AllocationRecord[]);
+        updateOwner(d.holdings as Holding[]);
+        member.name = newName;
+      }
+      if (role !== undefined) member.role = role;
+      if (incomeShareRatio !== undefined) member.incomeShareRatio = incomeShareRatio;
+      return { member: { ...member }, cascadedCount };
+    });
+    if ("error" in result) {
+      if (result.error === "notfound") { res.status(404).json({ error: "成员不存在" }); return; }
+      res.status(400).json({ error: `已存在同名成员"${result.newName}"` });
       return;
     }
-    const { name, role, incomeShareRatio } = req.body ?? {};
-    let cascadedCount = 0;
-    if (typeof name === "string" && name.trim() && name.trim() !== member.name) {
-      const newName = name.trim();
-      // 唯一性校验
-      const dup = ledger.members.find(m => m.familyId === member.familyId && m.memberId !== member.memberId && m.name === newName);
-      if (dup) {
-        res.status(400).json({ error: `已存在同名成员"${newName}"` });
-        return;
-      }
-      const oldName = member.name;
-      // 级联更新该家庭下所有 owner === oldName 的记录
-      const updateOwner = <T extends { owner?: string; familyId?: string }>(list: T[]) => {
-        for (const item of list) {
-          if (item.familyId === member.familyId && item.owner === oldName) {
-            item.owner = newName;
-            cascadedCount++;
-          }
-        }
-      };
-      updateOwner(ledger.assets as Account[]);
-      updateOwner(ledger.records as AllocationRecord[]);
-      updateOwner(ledger.holdings as Holding[]);
-      member.name = newName;
-    }
-    if (role !== undefined) member.role = role;
-    if (incomeShareRatio !== undefined) member.incomeShareRatio = incomeShareRatio;
-    await saveLedger(ledger);
-    res.json({ member, cascadedCount });
+    res.json(result);
   });
 
   app.delete("/api/family/members/:memberId", requireAuth, requireOwner, async (req: AuthedRequest, res) => {
@@ -352,14 +378,16 @@ async function startServer() {
       res.status(400).json({ error: "不能移除自己。请先转让家主，再退出家庭" });
       return;
     }
-    const ledger = await getLedger();
-    const member = ledger.members.find(m => m.memberId === memberId && m.familyId === req.family!.familyId);
-    if (!member) {
+    const found = await mutateLedger(d => {
+      const member = d.members.find(m => m.memberId === memberId && m.familyId === req.family!.familyId);
+      if (!member) return false;
+      d.members = d.members.filter(m => m.memberId !== memberId);
+      return true;
+    });
+    if (!found) {
       res.status(404).json({ error: "成员不存在" });
       return;
     }
-    ledger.members = ledger.members.filter(m => m.memberId !== memberId);
-    await saveLedger(ledger);
     res.json({ success: true });
   });
 
@@ -369,22 +397,19 @@ async function startServer() {
       res.status(400).json({ error: "缺少 memberId" });
       return;
     }
-    const ledger = await getLedger();
-    const target = ledger.members.find(m => m.memberId === memberId && m.familyId === req.family!.familyId);
-    if (!target) {
-      res.status(404).json({ error: "目标成员不存在" });
-      return;
-    }
-    if (target.memberId === req.member!.memberId) {
-      res.status(400).json({ error: "目标已是家主" });
-      return;
-    }
-    const current = ledger.members.find(m => m.memberId === req.member!.memberId);
-    if (current) current.permissionLevel = "member";
-    target.permissionLevel = "owner";
-    const fam = ledger.families.find(f => f.familyId === req.family!.familyId);
-    if (fam) fam.ownerUserId = target.userId;
-    await saveLedger(ledger);
+    const outcome = await mutateLedger(d => {
+      const target = d.members.find(m => m.memberId === memberId && m.familyId === req.family!.familyId);
+      if (!target) return "notfound" as const;
+      if (target.memberId === req.member!.memberId) return "self" as const;
+      const current = d.members.find(m => m.memberId === req.member!.memberId);
+      if (current) current.permissionLevel = "member";
+      target.permissionLevel = "owner";
+      const fam = d.families.find(f => f.familyId === req.family!.familyId);
+      if (fam) fam.ownerUserId = target.userId;
+      return "ok" as const;
+    });
+    if (outcome === "notfound") { res.status(404).json({ error: "目标成员不存在" }); return; }
+    if (outcome === "self") { res.status(400).json({ error: "目标已是家主" }); return; }
     res.json({ success: true });
   });
 
@@ -409,115 +434,119 @@ async function startServer() {
   });
 
   app.post("/api/ledger/record", requireAuth, async (req: AuthedRequest, res) => {
-    const data = await getLedger();
     const fid = req.family!.familyId;
-    const record: AllocationRecord = { ...req.body, familyId: fid, id: req.body.month };
-    const idx = data.records.findIndex(r => r.month === record.month && r.familyId === fid);
-    if (idx >= 0) data.records[idx] = record;
-    else data.records.push(record);
-    await saveLedger(data);
-    res.json({ success: true });
+    // P0-1：记录唯一键 = 月份 + 归属人 + 家庭。
+    // 旧版只按「月份+家庭」去重，导致同月第二个人记账整条覆盖第一个人。
+    // 现在按人分条：同一人同月=更新自己的记录，不同人=各自独立，互不覆盖。
+    const owner: string = req.body.owner ?? req.member!.name;
+    const id = `${req.body.month}__${owner}`;
+    const record: AllocationRecord = { ...req.body, owner, familyId: fid, id };
+    await mutateLedger(d => {
+      const idx = d.records.findIndex(r => r.month === record.month && r.owner === owner && r.familyId === fid);
+      if (idx >= 0) d.records[idx] = record;
+      else d.records.push(record);
+    });
+    res.json({ success: true, id });
   });
 
   app.post("/api/ledger/assets", requireAuth, async (req: AuthedRequest, res) => {
     const updates: { name: string; balance: number | null }[] = req.body;
-    const data = await getLedger();
     const fid = req.family!.familyId;
-    for (const upd of updates) {
-      const asset = data.assets.find(a => a.name === upd.name && a.familyId === fid);
-      if (asset) asset.balance = upd.balance;
-    }
-    await saveLedger(data);
+    await mutateLedger(d => {
+      for (const upd of updates) {
+        const asset = d.assets.find(a => a.name === upd.name && a.familyId === fid);
+        if (asset) asset.balance = upd.balance;
+      }
+    });
     res.json({ success: true });
   });
 
   app.post("/api/ledger/assets/holding-toggle", requireAuth, async (req: AuthedRequest, res) => {
     const { name, hasHolding } = req.body;
-    const data = await getLedger();
     const fid = req.family!.familyId;
-    const asset = data.assets.find(a => a.name === name && a.familyId === fid);
-    if (asset) asset.hasHolding = hasHolding;
-    await saveLedger(data);
+    await mutateLedger(d => {
+      const asset = d.assets.find(a => a.name === name && a.familyId === fid);
+      if (asset) asset.hasHolding = hasHolding;
+    });
     res.json({ success: true });
   });
 
   app.post("/api/ledger/products", requireAuth, async (req: AuthedRequest, res) => {
     const fid = req.family!.familyId;
     const product: Product = { ...req.body, familyId: fid };
-    const data = await getLedger();
-    const idx = data.products.findIndex(p => p.productId === product.productId && p.familyId === fid);
-    if (idx >= 0) data.products[idx] = product;
-    else data.products.push(product);
-    await saveLedger(data);
+    await mutateLedger(d => {
+      const idx = d.products.findIndex(p => p.productId === product.productId && p.familyId === fid);
+      if (idx >= 0) d.products[idx] = product;
+      else d.products.push(product);
+    });
     res.json({ success: true, product });
   });
 
   app.post("/api/ledger/holdings", requireAuth, async (req: AuthedRequest, res) => {
     const fid = req.family!.familyId;
     const holding: Holding = { ...req.body, familyId: fid };
-    const data = await getLedger();
-    const idx = data.holdings.findIndex(h => h.holdingId === holding.holdingId && h.familyId === fid);
-    if (idx >= 0) data.holdings[idx] = holding;
-    else data.holdings.push(holding);
-    await saveLedger(data);
+    await mutateLedger(d => {
+      const idx = d.holdings.findIndex(h => h.holdingId === holding.holdingId && h.familyId === fid);
+      if (idx >= 0) d.holdings[idx] = holding;
+      else d.holdings.push(holding);
+    });
     res.json({ success: true });
   });
 
   app.post("/api/ledger/holdings/clear", requireAuth, async (req: AuthedRequest, res) => {
     const { holdingId } = req.body;
-    const data = await getLedger();
     const fid = req.family!.familyId;
-    const holding = data.holdings.find(h => h.holdingId === holdingId && h.familyId === fid);
-    if (holding) holding.status = "cleared";
-    await saveLedger(data);
+    await mutateLedger(d => {
+      const holding = d.holdings.find(h => h.holdingId === holdingId && h.familyId === fid);
+      if (holding) holding.status = "cleared";
+    });
     res.json({ success: true });
   });
 
   app.post("/api/ledger/sync", requireAuth, async (req: AuthedRequest, res) => {
     const updates: { holdingId: string; currentAmount: number; gainAmount?: number; syncMonth?: string }[] = req.body.updates;
-    const data = await getLedger();
     const fid = req.family!.familyId;
     const now = new Date().toISOString().split("T")[0];
 
-    for (const upd of updates) {
-      const holding = data.holdings.find(h => h.holdingId === upd.holdingId && h.familyId === fid);
-      if (holding) {
-        holding.currentAmount = upd.currentAmount;
-        // gainAmount 直接存入（用户从 App 抄入的持仓收益）
-        if (upd.gainAmount !== undefined) {
-          (holding as any).gainAmount = upd.gainAmount;
+    await mutateLedger(data => {
+      for (const upd of updates) {
+        const holding = data.holdings.find(h => h.holdingId === upd.holdingId && h.familyId === fid);
+        if (holding) {
+          holding.currentAmount = upd.currentAmount;
+          // gainAmount 直接存入（用户从 App 抄入的持仓收益）
+          if (upd.gainAmount !== undefined) {
+            (holding as any).gainAmount = upd.gainAmount;
+          }
+          holding.lastSyncedAt = now;
+          holding.syncMonth = upd.syncMonth ?? now.slice(0, 7);
         }
-        holding.lastSyncedAt = now;
-        holding.syncMonth = upd.syncMonth ?? now.slice(0, 7);
       }
-    }
 
-    const accountNames = [...new Set(
-      data.holdings.filter(h => h.status === "active" && h.familyId === fid).map(h => h.accountName)
-    )];
-    for (const accountName of accountNames) {
-      const accHoldings = data.holdings.filter(h => h.accountName === accountName && h.status === "active" && h.familyId === fid);
-      const total = accHoldings.reduce((s, h) => s + h.currentAmount, 0);
-      const syncMonth = updates[0]?.syncMonth ?? now.slice(0, 7);
-      // 快照 gainAmount：优先用持仓级 gainAmount 之和，降级用 total - cost
-      const hasGainAmount = accHoldings.some(h => (h as any).gainAmount !== undefined);
-      const snapshotGain = hasGainAmount
-        ? accHoldings.reduce((s, h) => s + ((h as any).gainAmount ?? (h.currentAmount - h.costAmount)), 0)
-        : accHoldings.reduce((s, h) => s + (h.currentAmount - h.costAmount), 0);
-      data.snapshots = data.snapshots.filter(s => !(s.accountName === accountName && s.syncMonth === syncMonth && s.familyId === fid));
-      const snap: AccountSnapshot = {
-        snapshotId: `${accountName}-${syncMonth}-${randomUUID()}`,
-        accountName,
-        totalAmount: total,
-        gainAmount: snapshotGain,
-        syncMonth,
-        snapshotDate: now,
-        familyId: fid,
-      };
-      data.snapshots.push(snap);
-    }
-
-    await saveLedger(data);
+      const accountNames = [...new Set(
+        data.holdings.filter(h => h.status === "active" && h.familyId === fid).map(h => h.accountName)
+      )];
+      for (const accountName of accountNames) {
+        const accHoldings = data.holdings.filter(h => h.accountName === accountName && h.status === "active" && h.familyId === fid);
+        const total = accHoldings.reduce((s, h) => s + h.currentAmount, 0);
+        const syncMonth = updates[0]?.syncMonth ?? now.slice(0, 7);
+        // 快照 gainAmount：优先用持仓级 gainAmount 之和，降级用 total - cost
+        const hasGainAmount = accHoldings.some(h => (h as any).gainAmount !== undefined);
+        const snapshotGain = hasGainAmount
+          ? accHoldings.reduce((s, h) => s + ((h as any).gainAmount ?? (h.currentAmount - h.costAmount)), 0)
+          : accHoldings.reduce((s, h) => s + (h.currentAmount - h.costAmount), 0);
+        data.snapshots = data.snapshots.filter(s => !(s.accountName === accountName && s.syncMonth === syncMonth && s.familyId === fid));
+        const snap: AccountSnapshot = {
+          snapshotId: `${accountName}-${syncMonth}-${randomUUID()}`,
+          accountName,
+          totalAmount: total,
+          gainAmount: snapshotGain,
+          syncMonth,
+          snapshotDate: now,
+          familyId: fid,
+        };
+        data.snapshots.push(snap);
+      }
+    });
     res.json({ success: true });
   });
 

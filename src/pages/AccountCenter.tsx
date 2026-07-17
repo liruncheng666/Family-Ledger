@@ -5,7 +5,7 @@ import { format } from 'date-fns';
 import type { AuthContext, Family, HouseholdMember, LifecycleStage, Account, Holding, Product } from '../types';
 import { authFetch, changePassword, fetchAuthMe, logout, updateAvatar } from '../lib/auth';
 import { Avatar } from '../lib/avatar';
-import { cn } from '../lib/utils';
+import { cn, genId } from '../lib/utils';
 
 type TabKey = 'profile' | 'family' | 'members' | 'data';
 
@@ -260,7 +260,8 @@ function PwdInput({ label, value, onChange }: { label: string; value: string; on
 // ── F-03-B · 家庭信息 ──────────────────────────────────────────────
 
 function FamilyTab({ context, onContextChange }: { context: AuthContext; onContextChange: (c: AuthContext) => void }) {
-  const isOwner = context.member.permissionLevel === 'owner';
+  // 需求4：家庭信息（含月收入/储蓄配额）放开给所有成员编辑，不再限制家主
+  const isOwner = true;
   const [familyName, setFamilyName] = useState(context.family.familyName);
   const [stage, setStage] = useState<LifecycleStage | ''>(context.family.lifecycleStage ?? '');
   const [incomeTarget, setIncomeTarget] = useState<string>(context.family.monthlyIncomeTarget?.toString() ?? '');
@@ -740,7 +741,7 @@ function DataTab({ context }: { context: AuthContext }) {
     // owner 跟账户走
     const holdingOwner = assets.find(a => a.name === expandedHoldingForm.accountName)?.owner ?? context.member.name;
     const holding: Holding = {
-      holdingId: expandedHoldingForm.holding?.holdingId ?? `hold-${Date.now()}`,
+      holdingId: expandedHoldingForm.holding?.holdingId ?? genId('hold'),
       accountName: expandedHoldingForm.accountName,
       productId: holdingForm.productId,
       currentAmount: Number(holdingForm.currentAmount),
@@ -768,7 +769,7 @@ function DataTab({ context }: { context: AuthContext }) {
   };
 
   const handleSaveProduct = async () => {
-    const productId = `prod-${Date.now()}`;
+    const productId = genId('prod');
     await authFetch('/api/ledger/products', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ productId, name: productForm.name, type: productForm.type, expectedRate: productForm.expectedRate === '' ? null : Number(productForm.expectedRate), liquidity: productForm.liquidity }),

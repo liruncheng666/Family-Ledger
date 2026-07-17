@@ -9,8 +9,8 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { format, parseISO } from 'date-fns';
 import { zhCN } from 'date-fns/locale';
-import { cn, formatCurrency } from './lib/utils';
-import { LedgerData, Account, Product, Holding, AuthContext } from './types';
+import { cn, formatCurrency, genId } from './lib/utils';
+import { LedgerData, Account, Product, Holding, AuthContext, AllocationEntry } from './types';
 import { useAuth, logout, authFetch } from './lib/auth';
 import { Avatar } from './lib/avatar';
 import LoginPage from './pages/LoginPage';
@@ -18,6 +18,45 @@ import AccountCenter from './pages/AccountCenter';
 
 type ActiveKpi = 'assets' | 'operations' | 'savings' | 'investment';
 type ViewKey = string; // '联合' 或 任一 HouseholdMember.name
+
+/**
+ * P0-1：记录已按「月份+归属人」分条存储，同一个月可能有多条（润一条、宁一条）。
+ * 下游所有统计/趋势图都假设「每月一条」，故在此把同月记录合并为一条：
+ * 收入相加、allocations 按账户名合并(金额相加)、owner 归为「联合」。这样个人视角
+ * (只含本人记录)与联合视角(含全家记录)都得到一条/月的规整数据，下游无需改动。
+ *
+ * allocations 按 accountName 合并而非简单拼接：两人同月若都记了同名账户(如都往
+ * 「家庭账户总储蓄」存钱)，拼接会产生两条同名 allocation，导致下游 key={accountName}
+ * 碰撞并重复显示。合并后每个账户名只出现一次，金额累加，key 永不碰撞。
+ * 同名账户的 type/necessity 由账户 category 决定、必然一致，取先出现者即可。
+ */
+function mergeAllocations(list: AllocationEntry[]): AllocationEntry[] {
+  const byAccount = new Map<string, AllocationEntry>();
+  for (const a of list) {
+    const existing = byAccount.get(a.accountName);
+    if (!existing) byAccount.set(a.accountName, { ...a });
+    else existing.amount += a.amount;
+  }
+  return [...byAccount.values()];
+}
+
+function mergeRecordsByMonth(records: LedgerData['records']): LedgerData['records'] {
+  const byMonth = new Map<string, LedgerData['records'][number]>();
+  for (const r of records) {
+    const existing = byMonth.get(r.month);
+    if (!existing) {
+      byMonth.set(r.month, { ...r, allocations: [...r.allocations] });
+    } else {
+      existing.incomeRun += r.incomeRun;
+      existing.incomeNing += r.incomeNing;
+      existing.allocations = [...existing.allocations, ...r.allocations];
+      if (existing.owner !== r.owner) existing.owner = '联合';
+      if (r.createdAt > existing.createdAt) existing.createdAt = r.createdAt;
+    }
+  }
+  // 合并完所有同月记录后，再对每条的 allocations 做同名账户归并
+  return [...byMonth.values()].map(r => ({ ...r, allocations: mergeAllocations(r.allocations) }));
+}
 
 const StatCard = ({ title, value, subtext, subtextGain, trend, trendLabel, active, onClick }: any) => (
   <div
@@ -79,7 +118,7 @@ const Illustration = ({ type }: { type: 'mountain' | 'leaf' | 'abstract' }) => (
   </div>
 );
 
-const Modal = ({ isOpen, onClose, title, children }: any) => {
+const Modal = ({ isOpen, onClose, title, children, footer }: any) => {
   // 弹窗打开时锁定背景滚动
   React.useEffect(() => {
     if (isOpen) {
@@ -97,24 +136,35 @@ const Modal = ({ isOpen, onClose, title, children }: any) => {
           {/* 背景遮罩 */}
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             onClick={onClose} className="absolute inset-0 bg-slate-900/30 backdrop-blur-sm" />
-          {/* 弹窗：手机底部滑入，桌面居中缩放 */}
+          {/* 弹窗：手机底部滑入并固定（不随内容滚动/缩放），桌面居中缩放。
+              需求2：整体用 flex 列布局，头部与底部按钮固定，仅中间内容区滚动。 */}
           <motion.div
             initial={{ opacity: 0, y: '100%' }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: '100%' }}
             transition={{ type: 'spring', damping: 30, stiffness: 300 }}
-            className="relative w-full md:max-w-2xl bg-white rounded-t-[24px] md:rounded-2xl shadow-[0_-4px_32px_rgba(0,0,0,0.1)] md:shadow-[0_16px_48px_-8px_rgba(0,0,0,0.12)] border-t md:border border-ledger-border"
-            style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+            className="relative flex flex-col w-full md:max-w-2xl max-h-[90vh] md:max-h-[85vh] bg-white rounded-t-[24px] md:rounded-2xl shadow-[0_-4px_32px_rgba(0,0,0,0.1)] md:shadow-[0_16px_48px_-8px_rgba(0,0,0,0.12)] border-t md:border border-ledger-border overflow-hidden"
           >
-            {/* 手机端拖拽指示条 */}
-            <div className="md:hidden w-10 h-1 bg-black/10 rounded-full mx-auto mt-3" />
-            <div className="flex justify-between items-center px-5 md:px-8 pt-4 md:pt-8 pb-4 border-b border-ledger-border">
-              <h2 className="font-serif italic text-[18px] md:text-xl text-ledger-fg">{title}</h2>
-              <button onClick={onClose} className="w-[44px] h-[44px] flex items-center justify-center bg-ledger-bg hover:bg-slate-100 transition-colors rounded-full text-ledger-muted">
-                <X size={20} strokeWidth={2} />
-              </button>
+            {/* 头部固定 */}
+            <div className="shrink-0">
+              {/* 手机端拖拽指示条 */}
+              <div className="md:hidden w-10 h-1 bg-black/10 rounded-full mx-auto mt-3" />
+              <div className="flex justify-between items-center px-5 md:px-8 pt-4 md:pt-8 pb-4 border-b border-ledger-border">
+                <h2 className="font-serif italic text-[18px] md:text-xl text-ledger-fg">{title}</h2>
+                <button onClick={onClose} className="w-[44px] h-[44px] flex items-center justify-center bg-ledger-bg hover:bg-slate-100 transition-colors rounded-full text-ledger-muted">
+                  <X size={20} strokeWidth={2} />
+                </button>
+              </div>
             </div>
-            <div className="px-5 md:px-8 py-5 md:py-8 max-h-[78vh] overflow-y-auto overscroll-contain custom-scrollbar">{children}</div>
+            {/* 中间内容区：唯一可滚动区域 */}
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain custom-scrollbar px-5 md:px-8 py-5 md:py-8">{children}</div>
+            {/* 底部按钮固定（需求2：确认按钮常驻底部，无需滑到底） */}
+            {footer && (
+              <div className="shrink-0 border-t border-ledger-border px-5 md:px-8 py-4 bg-white"
+                style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' }}>
+                {footer}
+              </div>
+            )}
           </motion.div>
         </div>
       )}
@@ -168,7 +218,8 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
     month: format(new Date(), 'yyyy-MM'),
     incomeRun: 0,
     incomeNing: 0,
-    owner: '联合' as ViewKey,
+    // 需求3：默认归属跟随当前登录账号，进来是谁就默认记谁的
+    owner: context.member.name as ViewKey,
     allocations: [] as { accountName: string; amount: number }[],
     investmentIncome: 0,
     investmentIncomeNote: '',
@@ -218,14 +269,22 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
     return m?.name ?? '';
   }, [data.members]);
 
+  // 需求3：当前登录人的收入归属到哪个字段。
+  // 家主收入 → incomeRun，配偶收入 → incomeNing。记一笔只填自己那一份，另一份为 0。
+  const myIncomeField: 'incomeRun' | 'incomeNing' =
+    context.member.permissionLevel === 'owner' ? 'incomeRun' : 'incomeNing';
+
   const filteredAssets = useMemo(() => {
     if (activeView === '联合') return data.assets;
     return data.assets.filter(a => a.owner === activeView);
   }, [data.assets, activeView]);
 
   const filteredRecords = useMemo(() => {
-    if (activeView === '联合') return data.records;
-    return data.records.filter(r => r.owner === activeView || r.owner === '联合');
+    // 先按视角过滤原始（按人分条）记录，再按月合并成一条/月供下游统计使用
+    const scoped = activeView === '联合'
+      ? data.records
+      : data.records.filter(r => r.owner === activeView || r.owner === '联合');
+    return mergeRecordsByMonth(scoped);
   }, [data.records, activeView]);
 
   const totalAssets = useMemo(() =>
@@ -552,7 +611,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
   };
 
   const handleSaveProduct = async (): Promise<string> => {
-    const productId = `prod-${Date.now()}`;
+    const productId = genId('prod');
     const product: Product = {
       productId,
       name: productForm.name,
@@ -574,7 +633,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
     if (!showHoldingForm) return;
     const accOwner = data.assets.find(a => a.name === showHoldingForm.accountName)?.owner ?? context.member.name;
     const holding: Holding = {
-      holdingId: showHoldingForm.holding?.holdingId ?? `hold-${Date.now()}`,
+      holdingId: showHoldingForm.holding?.holdingId ?? genId('hold'),
       accountName: showHoldingForm.accountName,
       productId: holdingForm.productId,
       currentAmount: Number(holdingForm.currentAmount),
@@ -667,19 +726,37 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          id: newEntry.month,
           month: newEntry.month,
           incomeRun: Number(newEntry.incomeRun),
           incomeNing: Number(newEntry.incomeNing),
-          owner: newEntry.owner,
+          // 需求3 / P0-1：归属固定为当前登录人，后端按 月份+归属人 分条存储，不覆盖对方
+          owner: context.member.name,
           allocations,
           createdAt: new Date().toISOString(),
         }),
       });
       await fetchData();
       setShowEntryModal(false);
-      setNewEntry(p => ({ ...p, investmentIncome: 0, investmentIncomeNote: '' }));
+      // 清空本次录入的收入与理财到账，避免下次打开残留脏值
+      setNewEntry(p => ({ ...p, incomeRun: 0, incomeNing: 0, investmentIncome: 0, investmentIncomeNote: '' }));
     } catch (e) { console.error(e); }
+  };
+
+  // 保存理财月度快照（抽成具名函数，供 Modal 底部固定按钮调用）
+  const handleSaveMonthlySnapshot = async () => {
+    const updates = activeHoldings.map(h => ({
+      holdingId: h.holdingId,
+      currentAmount: monthlyUpdates[h.holdingId]?.currentAmount ?? h.currentAmount,
+      gainAmount: monthlyUpdates[h.holdingId]?.gainAmount ?? (h.gainAmount ?? (h.currentAmount - h.costAmount)),
+      syncMonth: monthlyUpdateMonth,
+    }));
+    await authFetch('/api/ledger/sync', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ updates }),
+    });
+    await fetchData();
+    setShowEntryModal(false);
+    setMonthlyUpdates({});
   };
 
   // 提交余额更新
@@ -1337,7 +1414,20 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
       </motion.button>
 
       {/* 记一笔 Modal */}
-      <Modal isOpen={showEntryModal} onClose={() => setShowEntryModal(false)} title="记一笔">
+      <Modal isOpen={showEntryModal} onClose={() => setShowEntryModal(false)} title="记一笔"
+        footer={
+          entryTab === 'income' ? (
+            <button onClick={handleSubmitEntry}
+              className="w-full py-3.5 bg-ledger-fg text-white rounded-xl text-[15px] font-medium hover:bg-ledger-fg/90 transition-all flex items-center justify-center gap-2">
+              <Check size={16} /> 保存记录
+            </button>
+          ) : activeHoldings.length > 0 ? (
+            <button onClick={handleSaveMonthlySnapshot}
+              className="w-full py-3.5 bg-ledger-fg text-white rounded-xl text-[15px] font-medium hover:bg-ledger-fg/90 transition-all flex items-center justify-center gap-2">
+              <Check size={16} /> 保存本月快照（{monthlyUpdateMonth}）
+            </button>
+          ) : null
+        }>
         <div className="flex gap-2 mb-6">
           {(['income', 'investment'] as const).map(tab => (
             <button key={tab} onClick={() => setEntryTab(tab)}
@@ -1361,29 +1451,20 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
               </div>
               <div>
                 <label className="text-[13px] text-ledger-muted mb-2 block">归属</label>
-                <select value={newEntry.owner}
-                  onChange={e => setNewEntry(p => ({ ...p, owner: e.target.value as ViewKey }))}
-                  className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20">
-                  <option value="联合">联合</option>
-                  {data.members.map(m => (
-                    <option key={m.memberId} value={m.name}>{m.name}</option>
-                  ))}
-                </select>
+                {/* 需求3：归属默认跟随当前登录账号，进来是谁就记谁的 */}
+                <div className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-ledger-bg text-ledger-fg flex items-center gap-2">
+                  <Avatar name={context.member.name} src={context.user.avatar} size={20} />
+                  {context.member.name}
+                </div>
               </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="text-[13px] text-ledger-muted mb-2 block">{ownerName} · 税后收入</label>
-                <input type="number" value={newEntry.incomeRun || ''}
-                  onChange={e => setNewEntry(p => ({ ...p, incomeRun: Number(e.target.value) }))}
-                  className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
-              </div>
-              <div>
-                <label className="text-[13px] text-ledger-muted mb-2 block">{spouseName} · 税后收入</label>
-                <input type="number" value={newEntry.incomeNing || ''}
-                  onChange={e => setNewEntry(p => ({ ...p, incomeNing: Number(e.target.value) }))}
-                  className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
-              </div>
+            {/* 需求3：只填当前登录人自己的税后收入，另一半由对方登录后各记各的 */}
+            <div>
+              <label className="text-[13px] text-ledger-muted mb-2 block">{context.member.name} · 本月税后收入</label>
+              <input type="number"
+                value={newEntry[myIncomeField] || ''}
+                onChange={e => setNewEntry(p => ({ ...p, [myIncomeField]: Number(e.target.value) }))}
+                className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[13px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0" />
             </div>
             <div>
               <p className="text-[11px] text-ledger-muted mb-3">各账户分配金额</p>
@@ -1427,10 +1508,6 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                 </div>
               </div>
             </div>
-            <button onClick={handleSubmitEntry}
-              className="w-full py-4 bg-ledger-fg text-white rounded-xl text-[15px] font-medium hover:bg-ledger-fg/90 transition-all flex items-center justify-center gap-2">
-              <Check size={16} /> 保存记录
-            </button>
           </div>
         )}
 
@@ -1527,25 +1604,6 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                   );
                 })}
 
-                <button
-                  onClick={async () => {
-                    const updates = activeHoldings.map(h => ({
-                      holdingId: h.holdingId,
-                      currentAmount: monthlyUpdates[h.holdingId]?.currentAmount ?? h.currentAmount,
-                      gainAmount: monthlyUpdates[h.holdingId]?.gainAmount ?? (h.gainAmount ?? (h.currentAmount - h.costAmount)),
-                      syncMonth: monthlyUpdateMonth,
-                    }));
-                    await authFetch('/api/ledger/sync', {
-                      method: 'POST', headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ updates }),
-                    });
-                    await fetchData();
-                    setShowEntryModal(false);
-                    setMonthlyUpdates({});
-                  }}
-                  className="w-full py-4 bg-ledger-fg text-white rounded-xl text-[15px] font-medium hover:bg-ledger-fg/90 transition-all flex items-center justify-center gap-2">
-                  <Check size={16} /> 保存本月快照（{monthlyUpdateMonth}）
-                </button>
               </>
             )}
           </div>
@@ -1602,7 +1660,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
         ) : (
           <div className="space-y-4">
             {[...new Set(data.snapshots.filter(s => s.syncMonth).map(s => s.syncMonth))]
-              .sort((a, b) => b.localeCompare(a))
+              .sort((a: string, b: string) => b.localeCompare(a))
               .map(month => {
                 const monthSnaps = data.snapshots.filter(s => s.syncMonth === month);
                 const monthTotal = monthSnaps.reduce((s, snap) => s + snap.totalAmount, 0);
