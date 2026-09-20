@@ -433,20 +433,88 @@ async function startServer() {
     });
   });
 
+  // 个人历史记录：只返回当前登录成员创建的月度记录，供个人查询、编辑和删除使用。
+  app.get("/api/ledger/records/mine", requireAuth, async (req: AuthedRequest, res) => {
+    const ledger = await getLedger();
+    const fid = req.family!.familyId;
+    res.json({
+      records: ledger.records.filter(r => r.familyId === fid && r.owner === req.member!.name),
+    });
+  });
+
+  function buildPersonalRecord(body: Partial<AllocationRecord>, memberName: string, familyId: string): AllocationRecord | { error: string } {
+    const month = typeof body.month === "string" ? body.month : "";
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      return { error: "请选择有效的记账月份" };
+    }
+    const incomeRun = Number(body.incomeRun ?? 0);
+    const incomeNing = Number(body.incomeNing ?? 0);
+    const allocations = Array.isArray(body.allocations)
+      ? body.allocations.filter(a => typeof a?.accountName === "string" && Number.isFinite(Number(a.amount)) && Number(a.amount) > 0)
+        .map(a => ({ ...a, amount: Number(a.amount) }))
+      : [];
+    if (!Number.isFinite(incomeRun) || !Number.isFinite(incomeNing) || incomeRun < 0 || incomeNing < 0) {
+      return { error: "收入金额必须是大于或等于 0 的数字" };
+    }
+    if (incomeRun === 0 && incomeNing === 0 && allocations.length === 0) {
+      return { error: "请至少填写一项收入或账户分配后再保存" };
+    }
+    return {
+      ...body,
+      id: `${month}__${memberName}`,
+      month,
+      // 归属由登录身份决定，绝不接受客户端传入的其他成员名称。
+      owner: memberName,
+      familyId,
+      incomeRun,
+      incomeNing,
+      allocations,
+      createdAt: typeof body.createdAt === "string" ? body.createdAt : new Date().toISOString(),
+    } as AllocationRecord;
+  }
+
   app.post("/api/ledger/record", requireAuth, async (req: AuthedRequest, res) => {
     const fid = req.family!.familyId;
-    // P0-1：记录唯一键 = 月份 + 归属人 + 家庭。
-    // 旧版只按「月份+家庭」去重，导致同月第二个人记账整条覆盖第一个人。
-    // 现在按人分条：同一人同月=更新自己的记录，不同人=各自独立，互不覆盖。
-    const owner: string = req.body.owner ?? req.member!.name;
-    const id = `${req.body.month}__${owner}`;
-    const record: AllocationRecord = { ...req.body, owner, familyId: fid, id };
-    await mutateLedger(d => {
-      const idx = d.records.findIndex(r => r.month === record.month && r.owner === owner && r.familyId === fid);
-      if (idx >= 0) d.records[idx] = record;
-      else d.records.push(record);
+    const result = buildPersonalRecord(req.body, req.member!.name, fid);
+    if ("error" in result) { res.status(400).json(result); return; }
+    const record = result;
+    const created = await mutateLedger(d => {
+      const exists = d.records.some(r => r.id === record.id && r.familyId === fid);
+      if (exists) return false;
+      d.records.push(record);
+      return true;
     });
-    res.json({ success: true, id });
+    if (!created) { res.status(409).json({ error: "该月份已有个人记录，请从历史记录中打开后编辑" }); return; }
+    res.status(201).json({ success: true, id: record.id });
+  });
+
+  app.put("/api/ledger/record/:recordId", requireAuth, async (req: AuthedRequest, res) => {
+    const fid = req.family!.familyId;
+    const result = buildPersonalRecord(req.body, req.member!.name, fid);
+    if ("error" in result) { res.status(400).json(result); return; }
+    const record = result;
+    const outcome = await mutateLedger(d => {
+      const index = d.records.findIndex(r => r.id === req.params.recordId && r.familyId === fid && r.owner === req.member!.name);
+      if (index < 0) return "notfound" as const;
+      const conflict = d.records.some((r, i) => i !== index && r.id === record.id && r.familyId === fid);
+      if (conflict) return "conflict" as const;
+      d.records[index] = record;
+      return "ok" as const;
+    });
+    if (outcome === "notfound") { res.status(404).json({ error: "未找到可编辑的个人记录" }); return; }
+    if (outcome === "conflict") { res.status(409).json({ error: "该月份已有个人记录，请先删除或编辑该记录" }); return; }
+    res.json({ success: true, id: record.id });
+  });
+
+  app.delete("/api/ledger/record/:recordId", requireAuth, async (req: AuthedRequest, res) => {
+    const fid = req.family!.familyId;
+    const removed = await mutateLedger(d => {
+      const before = d.records.length;
+      d.records = d.records.filter(r => !(r.id === req.params.recordId && r.familyId === fid && r.owner === req.member!.name));
+      return d.records.length !== before;
+    });
+    if (!removed) { res.status(404).json({ error: "未找到可删除的个人记录" }); return; }
+    res.json({ success: true });
   });
 
   app.post("/api/ledger/assets", requireAuth, async (req: AuthedRequest, res) => {

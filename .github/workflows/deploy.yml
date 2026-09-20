@@ -1,0 +1,27 @@
+name: Deploy to Tencent Cloud
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: SSH and deploy
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            set -e
+            export PATH=/home/ubuntu/.nvm/versions/node/v22.22.3/bin:$PATH
+            export NODE_ENV=production
+            cd ${{ secrets.DEPLOY_PATH }}
+            git pull --rebase origin main
+            npm ci
+            npm run build
+            pm2 restart family-ledger --update-env
+            pm2 save
+            pm2 list

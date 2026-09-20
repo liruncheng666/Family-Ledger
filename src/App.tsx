@@ -4,13 +4,13 @@ import {
 } from 'recharts';
 import {
   TrendingUp, History, PlusCircle, Check, X, ArrowUpRight, ChevronRight,
-  TrendingDown, Wallet, PiggyBank, BarChart2, Lightbulb, LogOut, Crown
+  TrendingDown, Wallet, PiggyBank, BarChart2, Lightbulb, LogOut, Crown, Pencil, Trash2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format, parseISO } from 'date-fns';
 import { zhCN } from 'date-fns/locale';
 import { cn, formatCurrency, genId } from './lib/utils';
-import { LedgerData, Account, Product, Holding, AuthContext, AllocationEntry } from './types';
+import { LedgerData, Account, Product, Holding, AuthContext, AllocationEntry, AllocationRecord } from './types';
 import { useAuth, logout, authFetch } from './lib/auth';
 import { Avatar } from './lib/avatar';
 import LoginPage from './pages/LoginPage';
@@ -209,6 +209,9 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
   const [activeKpi, setActiveKpi] = useState<ActiveKpi>('assets');
   const [showEntryModal, setShowEntryModal] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [personalRecords, setPersonalRecords] = useState<AllocationRecord[]>([]);
+  const [editingRecord, setEditingRecord] = useState<AllocationRecord | null>(null);
+  const [entryError, setEntryError] = useState<string | null>(null);
   const [entryTab, setEntryTab] = useState<'income' | 'investment'>('income');
   // 理财月度更新：每个持仓的 currentAmount 和 gainAmount
   const [monthlyUpdates, setMonthlyUpdates] = useState<Record<string, { currentAmount: number; gainAmount: number }>>({});
@@ -227,7 +230,10 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
 
   const fetchData = async () => {
     try {
-      const res = await authFetch('/api/ledger');
+      const [res, personalRes] = await Promise.all([
+        authFetch('/api/ledger'),
+        authFetch('/api/ledger/records/mine'),
+      ]);
       if (res.status === 401) { onLoggedOut(); return; }
       const json = await res.json();
       // 防御性默认值，兼容旧数据格式
@@ -242,6 +248,10 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
         snapshots: json.snapshots ?? [],
       };
       setData(normalized);
+      if (personalRes.ok) {
+        const personalJson = await personalRes.json();
+        setPersonalRecords(personalJson.records ?? []);
+      }
       if (normalized.assets.length > 0) {
         setNewEntry(prev => ({
           ...prev,
@@ -256,6 +266,64 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
   };
 
   useEffect(() => { fetchData(); }, []);
+
+  const resetEntryForm = () => {
+    setEditingRecord(null);
+    setEntryError(null);
+    setEntryTab('income');
+    setNewEntry({
+      month: format(new Date(), 'yyyy-MM'),
+      incomeRun: 0,
+      incomeNing: 0,
+      owner: context.member.name as ViewKey,
+      allocations: data.assets.map(a => ({ accountName: a.name, amount: 0 })),
+      investmentIncome: 0,
+      investmentIncomeNote: '',
+    });
+  };
+
+  const openNewEntry = () => {
+    resetEntryForm();
+    setShowEntryModal(true);
+  };
+
+  const openInvestmentEntry = () => {
+    resetEntryForm();
+    setEntryTab('investment');
+    setShowEntryModal(true);
+  };
+
+  const openRecordForEdit = (record: AllocationRecord) => {
+    // personalRecords 由服务端按登录成员过滤；这里再做一次防御，避免误编辑他人记录。
+    if (record.owner !== context.member.name) return;
+    const investmentIncome = record.allocations.find(a => a.type === 'income' && (a as any).category === '理财收益');
+    const amounts = new Map(
+      record.allocations
+        .filter(a => !(a.type === 'income' && (a as any).category === '理财收益'))
+        .map(a => [a.accountName, a.amount])
+    );
+    setEditingRecord(record);
+    setEntryError(null);
+    setEntryTab('income');
+    setNewEntry({
+      month: record.month,
+      incomeRun: record.incomeRun,
+      incomeNing: record.incomeNing,
+      owner: context.member.name as ViewKey,
+      allocations: data.assets.map(a => ({ accountName: a.name, amount: amounts.get(a.name) ?? 0 })),
+      investmentIncome: investmentIncome?.amount ?? 0,
+      investmentIncomeNote: investmentIncome?.accountName === '理财收益到账' ? '' : investmentIncome?.accountName ?? '',
+    });
+    setShowHistory(false);
+    setShowEntryModal(true);
+  };
+
+  const personalRecordsByNewestTime = useMemo(() =>
+    [...personalRecords].sort((a, b) => {
+      const timeDiff = (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
+      return timeDiff || b.month.localeCompare(a.month);
+    }),
+  [personalRecords]);
 
   // 从 members 推导：家主成员名 → incomeRun（家主收入），配偶 → incomeNing
   // 这样网页里所有"润 · ..."、"宁 · ..."的文案都改为动态读取，无硬编码
@@ -702,6 +770,12 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
 
   // 提交月度记录
   const handleSubmitEntry = async () => {
+    setEntryError(null);
+    const hasAllocation = newEntry.allocations.some(a => Number(a.amount) > 0);
+    if (Number(newEntry.incomeRun) <= 0 && Number(newEntry.incomeNing) <= 0 && !hasAllocation && Number(newEntry.investmentIncome) <= 0) {
+      setEntryError('请至少填写一项收入或账户分配后再保存。');
+      return;
+    }
     try {
       const allocations = newEntry.allocations.filter(a => a.amount > 0).map(a => {
         const acc = data.assets.find(asset => asset.name === a.accountName);
@@ -722,24 +796,44 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
           category: '理财收益',
         } as any);
       }
-      await authFetch('/api/ledger/record', {
-        method: 'POST',
+      const response = await authFetch(editingRecord
+        ? `/api/ledger/record/${encodeURIComponent(editingRecord.id)}`
+        : '/api/ledger/record', {
+        method: editingRecord ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           month: newEntry.month,
           incomeRun: Number(newEntry.incomeRun),
           incomeNing: Number(newEntry.incomeNing),
-          // 需求3 / P0-1：归属固定为当前登录人，后端按 月份+归属人 分条存储，不覆盖对方
-          owner: context.member.name,
           allocations,
-          createdAt: new Date().toISOString(),
+          // 编辑时保留首次创建时间；新建记录由服务端生成时间。
+          createdAt: editingRecord?.createdAt,
         }),
       });
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        setEntryError(result.error ?? '保存失败，请稍后重试。');
+        return;
+      }
       await fetchData();
       setShowEntryModal(false);
-      // 清空本次录入的收入与理财到账，避免下次打开残留脏值
-      setNewEntry(p => ({ ...p, incomeRun: 0, incomeNing: 0, investmentIncome: 0, investmentIncomeNote: '' }));
-    } catch (e) { console.error(e); }
+      resetEntryForm();
+    } catch (e) {
+      console.error(e);
+      setEntryError('网络异常，未能保存记录。');
+    }
+  };
+
+  const handleDeleteRecord = async (record: AllocationRecord) => {
+    if (record.owner !== context.member.name) return;
+    if (!window.confirm(`确定删除 ${record.month} 的个人记录吗？此操作无法撤销。`)) return;
+    const response = await authFetch(`/api/ledger/record/${encodeURIComponent(record.id)}`, { method: 'DELETE' });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      window.alert(result.error ?? '删除失败，请稍后重试。');
+      return;
+    }
+    await fetchData();
   };
 
   // 保存理财月度快照（抽成具名函数，供 Modal 底部固定按钮调用）
@@ -819,7 +913,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
               <History size={14} /> 历史记录
             </button>
             {/* 记一笔：桌面显示文字按钮，手机隐藏（手机用 FAB） */}
-            <button onClick={() => setShowEntryModal(true)}
+            <button onClick={openNewEntry}
               className="hidden md:flex items-center gap-2 px-4 py-2.5 text-[12px] text-white bg-ledger-fg rounded-xl hover:bg-ledger-fg/90 transition-all">
               <PlusCircle size={14} /> 记一笔
             </button>
@@ -1167,7 +1261,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                   <BarChart2 size={32} className="text-ledger-muted" />
                   <p className="text-[13px] text-ledger-muted">暂无理财数据</p>
                   <p className="text-[11px] text-ledger-muted">在「记一笔 → 理财管理」中开启账户并添加持仓</p>
-                  <button onClick={() => { setShowEntryModal(true); setEntryTab('investment'); }}
+                  <button onClick={openInvestmentEntry}
                     className="px-4 py-2 text-[12px] bg-ledger-fg text-white rounded-xl hover:bg-ledger-fg/90 transition-all">
                     去配置
                   </button>
@@ -1311,7 +1405,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                               ))}
                             </div>
                           )}
-                          <button onClick={() => { setShowEntryModal(true); setEntryTab('investment'); }}
+                          <button onClick={openInvestmentEntry}
                             className="w-full py-2 text-[12px] border border-ledger-border rounded-xl text-ledger-fg hover:bg-ledger-bg transition-all">
                             去更新 →
                           </button>
@@ -1405,7 +1499,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
 
       {/* FAB 悬浮「+」按钮 - 仅手机端显示 */}
       <motion.button
-        onClick={() => setShowEntryModal(true)}
+        onClick={openNewEntry}
         whileTap={{ scale: 0.92 }}
         className="md:hidden fixed bottom-6 right-5 w-14 h-14 rounded-full bg-ledger-fg text-white shadow-[0_4px_20px_rgba(0,0,0,0.2)] flex items-center justify-center z-40"
         style={{ bottom: 'calc(1.5rem + env(safe-area-inset-bottom))' }}
@@ -1414,13 +1508,16 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
       </motion.button>
 
       {/* 记一笔 Modal */}
-      <Modal isOpen={showEntryModal} onClose={() => setShowEntryModal(false)} title="记一笔"
+      <Modal isOpen={showEntryModal} onClose={() => setShowEntryModal(false)} title={editingRecord ? `编辑 ${editingRecord.month} 记录` : '记一笔'}
         footer={
           entryTab === 'income' ? (
-            <button onClick={handleSubmitEntry}
-              className="w-full py-3.5 bg-ledger-fg text-white rounded-xl text-[15px] font-medium hover:bg-ledger-fg/90 transition-all flex items-center justify-center gap-2">
-              <Check size={16} /> 保存记录
-            </button>
+            <div className="space-y-2">
+              {entryError && <p className="text-[12px] text-red-600">{entryError}</p>}
+              <button onClick={handleSubmitEntry}
+                className="w-full py-3.5 bg-ledger-fg text-white rounded-xl text-[15px] font-medium hover:bg-ledger-fg/90 transition-all flex items-center justify-center gap-2">
+                <Check size={16} /> {editingRecord ? '保存修改' : '保存记录'}
+              </button>
+            </div>
           ) : activeHoldings.length > 0 ? (
             <button onClick={handleSaveMonthlySnapshot}
               className="w-full py-3.5 bg-ledger-fg text-white rounded-xl text-[15px] font-medium hover:bg-ledger-fg/90 transition-all flex items-center justify-center gap-2">
@@ -1428,7 +1525,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
             </button>
           ) : null
         }>
-        <div className="flex gap-2 mb-6">
+        {!editingRecord && <div className="flex gap-2 mb-6">
           {(['income', 'investment'] as const).map(tab => (
             <button key={tab} onClick={() => setEntryTab(tab)}
               className={cn(
@@ -1438,7 +1535,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
               {tab === 'income' ? '月度收入分配' : '理财月度更新'}
             </button>
           ))}
-        </div>
+        </div>}
 
         {entryTab === 'income' && (
           <div className="space-y-5">
@@ -1612,19 +1709,34 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
 
 
       {/* 历史记录 Modal */}
-      <Modal isOpen={showHistory} onClose={() => setShowHistory(false)} title="历史记录">
-        {data.records.length === 0 ? (
-          <p className="text-[13px] text-ledger-muted text-center py-8">暂无记录</p>
+      <Modal isOpen={showHistory} onClose={() => setShowHistory(false)} title="我的历史记录">
+        {personalRecordsByNewestTime.length === 0 ? (
+          <p className="text-[13px] text-ledger-muted text-center py-8">暂无个人记录</p>
         ) : (
           <div className="space-y-4">
-            {[...data.records].sort((a, b) => b.month.localeCompare(a.month)).map(r => {
+            {personalRecordsByNewestTime.map(r => {
               const income = r.incomeRun + r.incomeNing;
               const saved = r.allocations.filter(a => a.type === 'save').reduce((s, a) => s + a.amount, 0);
               return (
-                <div key={r.id} className="border border-ledger-border rounded-xl p-4 space-y-3">
+                <div key={r.id} role="button" tabIndex={0}
+                  onClick={() => openRecordForEdit(r)}
+                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') openRecordForEdit(r); }}
+                  className="border border-ledger-border rounded-xl p-4 space-y-3 cursor-pointer hover:border-ledger-fg/40 hover:bg-ledger-bg/40 transition-colors">
                   <div className="flex justify-between items-baseline">
-                    <span className="font-serif italic text-[15px] text-ledger-fg">{r.month}</span>
-                    <span className="text-[11px] text-ledger-muted">{r.owner}</span>
+                    <div>
+                      <span className="font-serif italic text-[15px] text-ledger-fg">{r.month}</span>
+                      <p className="text-[10px] text-ledger-muted mt-1">{r.createdAt ? `${format(parseISO(r.createdAt), 'yyyy-MM-dd HH:mm')} 创建` : '历史记录'}</p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button type="button" aria-label={`编辑 ${r.month} 记录`} onClick={e => { e.stopPropagation(); openRecordForEdit(r); }}
+                        className="w-9 h-9 flex items-center justify-center rounded-lg text-ledger-muted hover:bg-white hover:text-ledger-fg">
+                        <Pencil size={15} />
+                      </button>
+                      <button type="button" aria-label={`删除 ${r.month} 记录`} onClick={e => { e.stopPropagation(); handleDeleteRecord(r); }}
+                        className="w-9 h-9 flex items-center justify-center rounded-lg text-ledger-muted hover:bg-red-50 hover:text-red-600">
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-[12px]">
                     <div>
@@ -1646,6 +1758,7 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                       ))}
                     </div>
                   )}
+                  <p className="text-[11px] text-ledger-muted">点击记录可查看和编辑</p>
                 </div>
               );
             })}
