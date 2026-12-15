@@ -13,6 +13,7 @@ import { cn, formatCurrency, genId } from './lib/utils';
 import { LedgerData, Account, Product, Holding, AuthContext, AllocationEntry, AllocationRecord } from './types';
 import { useAuth, logout, authFetch } from './lib/auth';
 import { Avatar } from './lib/avatar';
+import { SignedNumberInput } from './components/SignedNumberInput';
 import LoginPage from './pages/LoginPage';
 import AccountCenter from './pages/AccountCenter';
 
@@ -1300,6 +1301,9 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                                   <div className="pl-3 py-2 space-y-2 bg-ledger-bg/30 rounded-b">
                                     {activeHoldings.filter(h => h.accountName === acc.name).map(h => {
                                       const prod = data.products.find(p => p.productId === h.productId);
+                                      const holdingGain = h.gainAmount ?? (h.currentAmount - h.costAmount);
+                                      const holdingCost = h.currentAmount - holdingGain;
+                                      const holdingRate = holdingCost !== 0 ? (holdingGain / holdingCost) * 100 : null;
                                       return (
                                         <div key={h.holdingId} className="flex justify-between items-start text-[11px] py-1">
                                           <div>
@@ -1308,11 +1312,11 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                                           </div>
                                           <div className="text-right">
                                             <p className="font-mono text-ledger-fg">{formatCurrency(h.currentAmount)}</p>
-                                            <p className={cn("font-mono", (h.currentAmount - h.costAmount) >= 0 ? "text-[#C0392B]" : "text-[#2D7A4F]")}>
-                                              {(h.currentAmount - h.costAmount) >= 0 ? '+' : ''}{formatCurrency(h.currentAmount - h.costAmount)}
-                                              {h.costAmount > 0 && (
+                                            <p className={cn("font-mono", holdingGain >= 0 ? "text-[#C0392B]" : "text-[#2D7A4F]")}>
+                                              {holdingGain >= 0 ? '+' : ''}{formatCurrency(holdingGain)}
+                                              {holdingRate !== null && (
                                                 <span className="text-[10px] ml-1">
-                                                  ({((( h.currentAmount - h.costAmount) / h.costAmount) * 100).toFixed(2)}%)
+                                                  ({holdingRate.toFixed(2)}%)
                                                 </span>
                                               )}
                                             </p>
@@ -1678,13 +1682,14 @@ function Ledger({ context, onOpenAccount, onLoggedOut }: { context: AuthContext;
                               </div>
                               <div>
                                 <label className="text-[13px] text-ledger-muted mb-2 block">持仓收益（可为负）</label>
-                                <input type="number"
+                                <SignedNumberInput
                                   value={monthlyUpdates[h.holdingId]?.gainAmount ?? (h.gainAmount ?? (h.currentAmount - h.costAmount))}
-                                  onChange={e => setMonthlyUpdates(prev => ({
+                                  onValueChange={value => setMonthlyUpdates(prev => ({
                                     ...prev,
-                                    [h.holdingId]: { currentAmount: prev[h.holdingId]?.currentAmount ?? h.currentAmount, gainAmount: Number(e.target.value) }
+                                    [h.holdingId]: { currentAmount: prev[h.holdingId]?.currentAmount ?? h.currentAmount, gainAmount: value }
                                   }))}
-                                  className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[12px] bg-ledger-bg focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" />
+                                  ariaLabel={`${prod?.name ?? '持仓'}收益，可输入负数`}
+                                />
                               </div>
                             </div>
                             {/* 自动计算参考本金和浮盈率 */}

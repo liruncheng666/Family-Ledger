@@ -6,6 +6,7 @@ import type { AuthContext, Family, HouseholdMember, LifecycleStage, Account, Hol
 import { authFetch, changePassword, fetchAuthMe, logout, updateAvatar } from '../lib/auth';
 import { Avatar } from '../lib/avatar';
 import { cn, genId } from '../lib/utils';
+import { SignedNumberInput } from '../components/SignedNumberInput';
 
 type TabKey = 'profile' | 'family' | 'members' | 'data';
 
@@ -925,7 +926,12 @@ function DataTab({ context }: { context: AuthContext }) {
                 </div>
                 <div>
                   <label className="text-[11px] text-ledger-muted mb-1 block">持仓收益</label>
-                  <input type="number" value={holdingForm.gainAmount || ''} onChange={e => setHoldingForm(p => ({ ...p, gainAmount: Number(e.target.value) }))} className="w-full border border-ledger-border rounded-xl px-3 py-3 text-[12px] bg-white focus:outline-none focus:ring-1 focus:ring-ledger-fg/20" placeholder="0（可为负）" />
+                  <SignedNumberInput
+                    value={Number(holdingForm.gainAmount) || 0}
+                    onValueChange={value => setHoldingForm(p => ({ ...p, gainAmount: value }))}
+                    className="bg-white"
+                    ariaLabel="持仓收益，可输入负数"
+                  />
                 </div>
               </div>
               <div>
